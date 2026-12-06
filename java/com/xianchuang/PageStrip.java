@@ -1,0 +1,1189 @@
+package com.xianchuang;
+
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Vibrator;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * 分页栏 (舷窗 v12, 两种排版同构):
+ * - 底部面板 (顶栏) = 横排: 比例-分 = 分页栏高度 (22..42dp, v12 语义, 不再拉伸宽度);
+ *   页签多到满宽也放不下 "+" 时, "+" 单独放置在右上层
+ *   (页签行横向可滚); 页签可缩宽 (最小 26dp) 以尽量全部可见;
+ * - 侧栏窄条 = 纵排: 顶部 "+", 各页胶囊签竖排;
+ * - 当前页 = 同色胶囊加粗白字 + 底部滑动指针 (无白框);
+ * - 切换分页 = 指针 280ms 滑动 + 点击处水花环 + 本页古筝音效;
+ * - 长按后拖动 = 换序 (v31: 页编辑弹窗已迁至设定面板 主题属分页栏);
+ * - 编辑态 (设定面板开) = "+" 位改扳手符号; 单击 = 切页 (不再弹窗);
+ * - 再点当前页签 = 展开/收拢 (侧栏窄条 <-> 完整面板)。
+ */
+public final class PageStrip extends FrameLayout {
+
+    public interface Callbacks {
+        void onPageSelected(int idx);
+
+        void onPageStructureChanged();
+
+        void onOpenSettings();
+
+        void onAddPanel();
+
+        void onCurrentPillTapped();
+
+        /** v40: "笔" 符号点按 —— 修改当前页名称 / 页色 */
+        void onPenTapped();
+    }
+
+    public static final int INDICATOR_BLUE = 0xFF5698C3;
+
+    private final LinearLayout rail;
+    private final Indicator indicator;
+    private final Splash splash;
+    private final Callbacks cb;
+    private final Context ctx;
+    private int pillH = 30;
+    private int chipAlpha = 255;
+    private TextView[] pills = new TextView[0];
+    /** 纵向可用预算 px (PanelRoot 下发; 0 = 不限制) */
+    private int railBudgetPx = 0;
+    /** 拖项悬停页签 (落页高亮) */
+    private int hoverPage = -1;
+    /** true = 侧栏窄条纵排; false = 底部面板顶栏横排 */
+    private boolean vertical = true;
+    private boolean editMode;
+    /** 侧栏折叠态 (窄条): 隐藏 "+", 单击任意页签 = 展开到该页 */
+    private boolean collapsed;
+    /** 是否显示 "+" 位 (侧栏折叠态隐藏) */
+    private boolean showPlus = true;
+
+    /** 排版方向 (纵排 = 侧栏窄条 / 横排 = 底部顶栏); 变化即重建 */
+    public void setVertical(boolean v) {
+        if (vertical != v) {
+            vertical = v;
+            rebuild();
+        }
+    }
+
+    /** 编辑态: "+" 位改扳手符号 */
+    public void setEditMode(boolean e) {
+        if (editMode != e) {
+            editMode = e;
+            rebuild();
+        }
+    }
+
+    /** 侧栏折叠态标记 (窄条): 影响单击行为与 "+" 显示 */
+    public void setCollapsed(boolean c) {
+        if (collapsed != c) {
+            collapsed = c;
+            rebuild();
+        }
+    }
+
+    /** "+" 位显示开关 (侧栏折叠态不显示, 展开列表才显示) */
+    public void setShowPlus(boolean s) {
+        if (showPlus != s) {
+            showPlus = s;
+            rebuild();
+        }
+    }
+
+    // 拖动换序状态
+    private int downIdx = -1;
+    private float downPos;
+    private long downAt;
+    private boolean moved;
+    private boolean dragging;
+    private boolean longPending;
+    // v40: 页签拖入设定面板 = 删除模式
+    private boolean pillDelete;
+    // v30: 拖拽让位交互 —— 被拖页签跟手, 目标页签动画让入原位 (松手才提交)
+    private View dragPill;
+    private float pillDownX;
+    private float pillDownY;
+    private int hoverIdx = -1;
+    private View[] pillViews;
+    private float[] pillSlots;
+    private final android.os.Handler handler = new android.os.Handler();
+    private final Runnable longFire = new Runnable() {
+        @Override
+        public void run() {
+            if (longPending && !moved && downIdx >= 0) {
+                longPending = false;
+                // 编辑态长按 = 进入拖动 (可换序); 页编辑改由 "笔" 符号触发
+                dragging = true;
+                try {
+                    Vibrator vb = (Vibrator) ctx.getSystemService(
+                            Context.VIBRATOR_SERVICE);
+                    if (vb != null) {
+                        vb.vibrate(24);
+                    }
+                } catch (Throwable t) {
+                    // 无振动器不碍事
+                }
+                // v40: 拖动期间全部页签恒显胶囊 (签透明度调透明沉浸时,
+                // 排序拖动也能看清每一枚), 松手恢复原透明度
+                styleAllPills(true);
+                snapPills();
+            }
+        }
+    };
+
+    public PageStrip(Context c, Callbacks callbacks) {
+        super(c);
+        ctx = c;
+        cb = callbacks;
+        rail = new LinearLayout(c);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setGravity(Gravity.CENTER_HORIZONTAL);
+        addView(rail, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT));
+        indicator = new Indicator(c);
+        indicator.setClickable(false);
+        addView(indicator, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        splash = new Splash(c);
+        splash.setClickable(false);
+        addView(splash, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        setClipChildren(false);
+    }
+
+    private int dp(float v) {
+        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    /** 纵向可用预算 (PanelRoot 量定展开面板后下发; 页签过多时收缩块高保全部可见) */
+    public void setRailBudget(int px) {
+        railBudgetPx = px > 0 ? px : 0;
+    }
+
+    /**
+     * 量算修正 (v19 底栏应用列表根治): 底部模式分页栏以 WRAP_CONTENT 参与
+     * 纵排量算 —— 指示器/水花两层 MATCH_PARENT 孙层在 WRAP 量算下按
+     * "父可用高" 取值, 令分页栏把面板整高吃满, 下方应用列表被挤成 0 高
+     * (底栏列表全空、自 v3 加抹痕指针/水花层起损坏的根因)。
+     * 现在 WRAP 情形只按页签行本体量高, 指示器/水花按该高度精确补齐;
+     * EXACTLY (侧栏窄条/展开, 高度由宿主锁定) 走原路径不变。
+     */
+    @Override
+    protected void onMeasure(int wSpec, int hSpec) {
+        if (MeasureSpec.getMode(hSpec) == MeasureSpec.EXACTLY) {
+            super.onMeasure(wSpec, hSpec);
+            return;
+        }
+        try {
+            measureChildWithMargins(rail, wSpec, 0, hSpec, 0);
+            int w = rail.getMeasuredWidth() + getPaddingLeft() + getPaddingRight();
+            int h = rail.getMeasuredHeight() + getPaddingTop() + getPaddingBottom();
+            setMeasuredDimension(resolveSize(getSuggestedMinimumWidth(), wSpec),
+                    resolveSize(Math.max(h, getSuggestedMinimumHeight()), hSpec));
+            int innerH = getMeasuredHeight() - getPaddingTop() - getPaddingBottom();
+            int innerW = getMeasuredWidth() - getPaddingLeft() - getPaddingRight();
+            measureChildWithMargins(indicator,
+                    MeasureSpec.makeMeasureSpec(innerW, MeasureSpec.EXACTLY), 0,
+                    MeasureSpec.makeMeasureSpec(Math.max(0, innerH),
+                            MeasureSpec.EXACTLY), 0);
+            measureChildWithMargins(splash,
+                    MeasureSpec.makeMeasureSpec(innerW, MeasureSpec.EXACTLY), 0,
+                    MeasureSpec.makeMeasureSpec(Math.max(0, innerH),
+                            MeasureSpec.EXACTLY), 0);
+        } catch (Throwable t) {
+            super.onMeasure(wSpec, hSpec);
+        }
+    }
+
+    /** 拖项悬停高亮 (目标页签放大) */
+    public void setHoverPage(int idx) {
+        if (idx == hoverPage) {
+            return;
+        }
+        if (hoverPage >= 0 && hoverPage < pills.length && pills[hoverPage] != null) {
+            pills[hoverPage].setScaleX(1f);
+            pills[hoverPage].setScaleY(1f);
+            pills[hoverPage].setAlpha(1f);
+        }
+        hoverPage = idx;
+        if (idx >= 0 && idx < pills.length && pills[idx] != null) {
+            // v47: 拖拽悬停 = 分页栏自身放大 (取消放大镜)
+            pills[idx].setScaleX(1.22f);
+            pills[idx].setScaleY(1.22f);
+            pills[idx].setAlpha(1f);
+        }
+    }
+
+    /** 重建分页栏 (纵排: "+" 在顶; 横排: 比例-分 = 分页栏宽度) */
+    public void rebuild() {
+        rail.removeAllViews();
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setGravity(Gravity.CENTER_HORIZONTAL);
+        int n = Prefs.pageCount();
+        int cur = Prefs.curTab();
+        // 比例-分页 (v12): 纵排 = 块高预算收缩; 横排 = 分页栏高度 22..42dp
+        pillH = vertical ? fitPillH(n)
+                : dp(22 + Math.round(20 * Math.max(0, Math.min(100,
+                Prefs.ratioPage())) / 100f));
+        float textSp = vertical ? 12f : horizTextSp(n);
+        chipAlpha = Math.round(255 * Math.max(0, Math.min(100,
+                Prefs.lumPage())) / 100f);
+        View plus = editMode ? makeWrench() : makePlus();
+        View pen = editMode ? makePen() : null;    // v40: "笔" 符号 (编辑态)
+        pills = new TextView[n];
+        for (int i = 0; i < n; i++) {
+            pills[i] = makePill(i, cur, textSp);
+        }
+        if (vertical) {
+            if (showPlus) {
+                rail.addView(plus, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(30)));
+            } else {
+                // 折叠态: 保留一个 0 高占位, 使 pillIndexAt 的 "子 0 = +" 索引不变
+                View spacer = new View(ctx);
+                rail.addView(spacer, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0));
+            }
+            if (pen != null) {
+                rail.addView(pen, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(30)));
+            }
+            for (int i = 0; i < n; i++) {
+                rail.addView(pills[i], pillLpV());
+            }
+        } else {
+            try {
+                rebuildHorizontal(plus, pen);
+            } catch (Throwable t) {
+                // 兜底: 简单一行 (签固定宽 + 行尾 "+"), 分页栏恒不空
+                rail.removeAllViews();
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                for (int i = 0; i < n; i++) {
+                    row.addView(pills[i], pillLpH(dp(34)));
+                }
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                        dp(40), LinearLayout.LayoutParams.MATCH_PARENT);
+                plp.leftMargin = dp(4);
+                row.addView(plus, plp);
+                rail.addView(row, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(38)));
+            }
+        }
+        // 指针对齐当前签 (布局后定位; 切页时滑动动画)
+        post(new Runnable() {
+            @Override
+            public void run() {
+                alignIndicator(!vertical && lastCur >= 0 && lastCur != cur);
+            }
+        });
+        lastCur = cur;
+    }
+
+    private int lastCur = -1;
+
+    private TextView makePlus() {
+        TextView plus = new TextView(ctx);
+        plus.setText("+");
+        plus.setTextSize(24);
+        plus.setTextColor(0xFFFFFFFF);
+        plus.setGravity(Gravity.CENTER);
+        // v41: "+" 挂全局字体 (分页栏重建发生在 PanelRoot.applyFont 之后,
+        // 新建 TextView 不再带自设字体 —— 同页签文字变默认的根因)
+        plus.setTypeface(FontKit.current(ctx));
+        // v20: 只留 "+" 符号 (去阴影底衬; 上层栏透明无背景)
+        plus.setPadding(0, 0, 0, dp(2));
+        plus.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (cb != null) {
+                    cb.onAddPanel();
+                }
+            }
+        });
+        plus.setOnLongClickListener(new OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                if (cb != null) {
+                    cb.onOpenSettings();
+                }
+                return true;
+            }
+        });
+        return plus;
+    }
+
+    /** 扳手符号 (编辑态 "+" 位; 单击 = 开/收设定面板, 长按同) */
+    private View makeWrench() {
+        Widgets.WrenchView w = new Widgets.WrenchView(ctx);
+        w.setInk(0xFFFFFFFF);
+        w.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (cb != null) {
+                    cb.onOpenSettings();
+                }
+            }
+        });
+        w.setOnLongClickListener(new OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                if (cb != null) {
+                    cb.onOpenSettings();
+                }
+                return true;
+            }
+        });
+        FrameLayout box = new FrameLayout(ctx);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(26), dp(26),
+                Gravity.CENTER);
+        box.addView(w, lp);
+        return box;
+    }
+
+    /** "笔" 符号 (v40): 分页栏一旁, 点按 = 修改当前页名称/页色 */
+    private View makePen() {
+        Widgets.PenView w = new Widgets.PenView(ctx);
+        w.setInk(0xFFFFFFFF);
+        w.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (cb != null) {
+                    cb.onPenTapped();
+                }
+            }
+        });
+        FrameLayout box = new FrameLayout(ctx);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(26), dp(26),
+                Gravity.CENTER);
+        box.addView(w, lp);
+        return box;
+    }
+
+    /**
+     * 横排 (底部顶栏): 比例-分 = 分页栏高度 (块高在 rebuild 定, v12 语义);
+     * 页签定宽居中 (v24, 收窄不撑满整行); 放不下时: 先 "+" 上移一行,
+     * 再不够则行横向可滚。
+     */
+    private void rebuildHorizontal(View plus, View pen) {
+        int n = pills.length;
+        int gap = dp(4);
+        int plusW = dp(40);
+        int pillW = dp(34);
+        int avail = ctx.getResources().getDisplayMetrics().widthPixels - dp(38);
+        // v24: 页签定宽收窄 (34dp, 不再权重均分吃满整行) —— 整行按内容宽
+        // 居中, 明显窄于应用列表; 放不下 "+" 时, "+" 上移一层 (透明无背景)。
+        boolean relocate = n > 0
+                && (n * pillW + Math.max(0, gap * (n - 1)) + gap + plusW) > avail;
+        if (relocate) {
+            // 上层栏: 只留 "+" 符号 (透明无背景, 紧凑高度); "笔" 随 "+" 同行
+            FrameLayout plusRow = new FrameLayout(ctx);
+            FrameLayout.LayoutParams plp2 = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.END | Gravity.CENTER_VERTICAL);
+            plp2.rightMargin = dp(8);
+            LinearLayout pr = new LinearLayout(ctx);
+            pr.setOrientation(LinearLayout.HORIZONTAL);
+            pr.setGravity(Gravity.CENTER_VERTICAL);
+            if (pen != null) {
+                pr.addView(pen, new FrameLayout.LayoutParams(dp(34),
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+            }
+            pr.addView(plus, new FrameLayout.LayoutParams(dp(40),
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+            plusRow.addView(pr, plp2);
+            rail.addView(plusRow, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(26)));
+        }
+        HorizontalScrollView hs = new HorizontalScrollView(ctx);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setClipChildren(false);
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < n; i++) {
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    pillW, pillH);
+            plp.leftMargin = i == 0 ? 0 : gap / 2;
+            plp.rightMargin = i == n - 1 ? 0 : gap / 2;
+            if (i == n - 1 && !relocate) {
+                plp.rightMargin = gap;
+            }
+            row.addView(pills[i], plp);
+        }
+        if (!relocate) {
+            row.addView(plus, new LinearLayout.LayoutParams(
+                    plusW, LinearLayout.LayoutParams.MATCH_PARENT));
+        }
+        if (pen != null && !relocate) {
+            // v40: "笔" 符号随 "+" 在行尾 (分页栏一旁)
+            row.addView(pen, new LinearLayout.LayoutParams(
+                    dp(34), LinearLayout.LayoutParams.MATCH_PARENT));
+        }
+        // 整行按内容宽居中 (v24 收窄); 超宽时回退靠左保证横向可滚
+        int totalW = n * pillW + Math.max(0, gap * Math.max(0, n - 1))
+                + (relocate ? 0 : gap + plusW);
+        if (totalW <= avail) {
+            hs.addView(row, new HorizontalScrollView.LayoutParams(
+                    HorizontalScrollView.LayoutParams.WRAP_CONTENT,
+                    HorizontalScrollView.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER));
+        } else {
+            hs.addView(row, new HorizontalScrollView.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = relocate ? 0 : dp(2);
+        hlp.bottomMargin = dp(5);
+        rail.addView(hs, hlp);
+    }
+
+    private LinearLayout.LayoutParams pillLpV() {
+        // v25: 侧栏纵排间距收紧 (上下 4dp -> 2dp, 左右 4dp -> 2dp)
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, pillH);
+        lp.topMargin = dp(2);
+        lp.bottomMargin = dp(2);
+        lp.leftMargin = dp(2);
+        lp.rightMargin = dp(2);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams pillLpH(int width) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                width, pillH);
+        lp.topMargin = dp(2);
+        return lp;
+    }
+
+    /**
+     * 纵排胶囊块高: 有纵向预算时收缩块高 (最低 22dp) 保证全部页签完整可见。
+     * v44 修 "行列属 页 调到 9 分页栏不显示 页9": 编辑态页签行上方有
+     * 扳手 + 笔 两行 (各 30dp), 旧式只预留一行 —— 9 页时总高恰超预算
+     * 一整行, 末签被面板下缘裁掉。按实际行数预留 (展开列表 = 扳手/加号
+     * 一行 + 编辑态再多一行 笔)。
+     */
+    private int fitPillH(int n) {
+        int h = dp(28);
+        if (railBudgetPx > 0 && n > 0) {
+            int rows = (showPlus || editMode) ? 1 : 0;
+            if (vertical && editMode && penVisible()) {
+                rows++;
+            }
+            int block = (railBudgetPx - rows * dp(30) - dp(2)) / n - dp(4);
+            h = Math.max(dp(22), Math.min(dp(28), block));
+        }
+        return h;
+    }
+
+    /** 编辑态 "笔" 符号是否入轨 (与 rebuild 同口径: 纵排 + 编辑态) */
+    private boolean penVisible() {
+        return vertical && editMode;
+    }
+
+    /** 横排字号: 9 页及以上降到 10.5sp, 保证 "页N" 全名在收缩页签内可见 */
+    private float horizTextSp(int n) {
+        return n >= 9 ? 10.5f : 12f;
+    }
+
+    private TextView makePill(final int i, int cur, float textSp) {
+        final TextView label = new TextView(ctx);
+        // 侧栏模式 (纵排) 也显示页签名称 (此前误隐藏; v14 恢复显示)
+        label.setText(Prefs.pageName(i));
+        // v41: 页签文字挂全局字体 —— 分页栏 rebuild (开设定面板进编辑态 /
+        // 结构变化) 在 PanelRoot.applyFont 之后新建 TextView, 不挂字体则
+        // 文字回到系统默认 (拖动排序松手 refreshModel 才恢复); 现恒为自设字体
+        label.setTypeface(FontKit.current(ctx));
+        label.setTextSize(textSp);
+        label.setGravity(Gravity.CENTER);
+        label.setSingleLine(true);
+        label.setPadding(dp(2), 0, dp(2), 0);
+        final boolean isCur = i == cur;
+        stylePill(label, i, isCur);
+        label.setOnTouchListener(new OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                return pillTouch(v, i, ev);
+            }
+        });
+        return label;
+    }
+
+    /** 胶囊签外观: 全部 = 各自页色胶囊 + 白字; 当前页 = 加粗白字 (指针指示) */
+    private void stylePill(TextView pill, int i, boolean isCur) {
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(pillH / 2f);
+        int page = Prefs.pageColor(ctx, i);
+        g.setColor((pillAlpha() << 24) | (page & 0x00FFFFFF));
+        pill.setTextColor(0xFFFFFFFF);
+        pill.getPaint().setFakeBoldText(isCur);
+        pill.setBackground(g);
+    }
+
+    // v40: 拖动中全部页签恒显胶囊 (签透明/沉浸下排序拖动仍可见)
+    private boolean pillOpaque;
+
+    /** 拖动期间胶囊底透明度提升 (>=232), 平时 = 签透明度设定 */
+    private int pillAlpha() {
+        return pillOpaque ? Math.max(chipAlpha, 232) : chipAlpha;
+    }
+
+    /** 全部页签统一重刷胶囊底 (拖动加显 / 松手恢复) */
+    private void styleAllPills(boolean opaque) {
+        pillOpaque = opaque;
+        try {
+            int cur = Prefs.curTab();
+            for (int i = 0; i < pills.length; i++) {
+                if (pills[i] != null) {
+                    stylePill(pills[i], i, i == cur);
+                }
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
+    }
+
+    /**
+     * 统一手势 (v11):
+     * - 编辑态: 长按后拖动 = 换序; 单击 = 切页 (v31 不再弹页编辑弹窗);
+     * - 非编辑态: 单击 = 选页 (再点当前页 = 展开/收拢); 无长按行为, 滑动不换序。
+     */
+    private boolean pillTouch(View v, final int i, MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downIdx = i;
+                downPos = vertical ? ev.getRawY() : ev.getRawX();
+                downAt = System.currentTimeMillis();
+                moved = false;
+                dragging = false;
+                longPending = editMode;
+                // v30: 让位交互登记 (被拖页签跟手, 目标页动画让位)
+                dragPill = v;
+                pillDownX = ev.getRawX();
+                pillDownY = ev.getRawY();
+                hoverIdx = -1;
+                handler.removeCallbacks(longFire);
+                if (editMode) {
+                    handler.postDelayed(longFire, 420);
+                }
+                v.getParent().requestDisallowInterceptTouchEvent(true);
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                float d = Math.abs((vertical ? ev.getRawY() : ev.getRawX())
+                        - downPos);
+                if (!moved && d > dp(10)) {
+                    moved = true;
+                    longPending = false;
+                    handler.removeCallbacks(longFire);
+                }
+                // 仅编辑态且长按已触发才拖动换序 (滑动本身不重排)
+                if (moved && dragging && downIdx >= 0) {
+                    // v40: 页签拖入设定面板 = 删除模式 (提示 + 不做让位)
+                    boolean del = ctx instanceof PanelActivity
+                            && ((PanelActivity) ctx).pointInSheet(ev.getRawX(),
+                            ev.getRawY());
+                    if (del != pillDelete) {
+                        pillDelete = del;
+                        if (ctx instanceof PanelActivity) {
+                            ((PanelActivity) ctx).showDragDelete(del,
+                                    ev.getRawX(), ev.getRawY());
+                        }
+                    }
+                    if (dragPill != null) {
+                        dragPill.setTranslationX(vertical ? 0f
+                                : ev.getRawX() - pillDownX);
+                        dragPill.setTranslationY(vertical
+                                ? ev.getRawY() - pillDownY : 0f);
+                    }
+                    if (pillDelete) {
+                        if (ctx instanceof PanelActivity) {
+                            ((PanelActivity) ctx).showDragDelete(true,
+                                    ev.getRawX(), ev.getRawY());
+                        }
+                        return true;
+                    }
+                    // v30: 让位交互 —— 页签本体跟手, 压到目标页中心时目标页
+                    // 动画让入本位 (松手才提交 swapPages, 与图标拖拽同感)
+                    int target = vertical ? pillIndexAt(ev.getRawY())
+                            : pillIndexAtX(ev.getRawX());
+                    if (target >= 0 && target != downIdx) {
+                        if (target != hoverIdx) {
+                            hoverIdx = target;
+                            previewSwap(downIdx, target);
+                        }
+                    } else if (hoverIdx != -1) {
+                        hoverIdx = -1;
+                        resetSwapPreview();
+                    }
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                handler.removeCallbacks(longFire);
+                longPending = false;
+                boolean wasDrag = dragging;
+                int committed = hoverIdx;
+                boolean wasDelete = pillDelete && wasDrag;
+                pillDelete = false;
+                if (ctx instanceof PanelActivity) {
+                    ((PanelActivity) ctx).showDragDelete(false, 0, 0);
+                }
+                // v40: 拖动结束恢复页签原透明度
+                if (wasDrag) {
+                    styleAllPills(false);
+                }
+                dragging = false;
+                hoverIdx = -1;
+                dragPill = null;
+                pillViews = null;
+                pillSlots = null;
+                int tapped = downIdx;
+                downIdx = -1;
+                if (wasDrag) {
+                    // v40: 划到设定面板松手 = 删除该分页 (首页不可删);
+                    // 否则松手才提交换序 (拖动中仅视觉让位); 提交后重建复位
+                    if (wasDelete) {
+                        String nm = Prefs.pageName(tapped);
+                        if (Prefs.deletePage(tapped)) {
+                            Toast.makeText(ctx,
+                                    "已删除分页 " + nm + ", 后续各页已前移",
+                                    Toast.LENGTH_SHORT).show();
+                            if (cb != null) {
+                                cb.onPageStructureChanged();
+                            }
+                            try {
+                                ((PanelActivity) ctx).onPanelPageSwitched();
+                            } catch (Throwable tS) {
+                                // 设定面板未开则跳过
+                            }
+                            return true;
+                        }
+                        Toast.makeText(ctx, "该分页无法删除 (首页不可删)",
+                                Toast.LENGTH_SHORT).show();
+                        rebuild();
+                    } else if (committed >= 0 && tapped >= 0
+                            && committed != tapped) {
+                        swapPages(tapped, committed);
+                    } else {
+                        rebuild();
+                    }
+                }
+                if (!wasDrag && !moved
+                        && ev.getActionMasked() == MotionEvent.ACTION_UP
+                        && tapped >= 0) {
+                    if (editMode) {
+                        // v31: 编辑态单击不再弹 改名/页色 弹窗 (弹窗已迁至
+                        // 设定面板 主题属分页栏); 单击 = 切页, 当前页不动作
+                        if (Prefs.curTab() != tapped && cb != null) {
+                            Prefs.curTab(tapped);
+                            cb.onPageSelected(tapped);
+                        }
+                        return true;
+                    }
+                    // 点击: 切页 (再点当前页 = 展开/收拢); 音效 = 本页古筝主题
+                    splashAt(v);
+                    Sfx.page(ctx, tapped);
+                    if (collapsed && !editMode) {
+                        // 侧栏折叠态: 单击任意页签 = 展开快捷方式列表到该页
+                        Prefs.curTab(tapped);
+                        if (cb != null) {
+                            cb.onCurrentPillTapped();
+                        }
+                    } else if (Prefs.curTab() == tapped) {
+                        if (cb != null) {
+                            cb.onCurrentPillTapped();
+                        }
+                    } else {
+                        Prefs.curTab(tapped);
+                        if (cb != null) {
+                            cb.onPageSelected(tapped);
+                        }
+                    }
+                } else if (wasDrag && cb != null) {
+                    cb.onPageStructureChanged();
+                }
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    /** 屏幕 Y -> 胶囊签下标 (纵排; 子 0 = "+", 子 i+1 = 第 i 页) */
+    /** 页签拖拽起拍 (v30): 快照页签视图与槽位坐标 (提交前仅视觉换位) */
+    private void snapPills() {
+        try {
+            int n = Math.max(1, Prefs.pageCount());
+            pillViews = new View[n];
+            pillSlots = new float[n];
+            if (vertical) {
+                // v40: 直接取页签视图 (rail 可能含 "+/笔" 等额外子项)
+                for (int i = 0; i < n; i++) {
+                    View ch = pills[i];
+                    pillViews[i] = ch;
+                    pillSlots[i] = ch != null ? ch.getTop() : 0f;
+                }
+            } else {
+                for (int i = 0; i < n && i < pills.length; i++) {
+                    pillViews[i] = pills[i];
+                    pillSlots[i] = pills[i] != null ? pills[i].getLeft() : 0f;
+                }
+            }
+        } catch (Throwable t) {
+            pillViews = null;
+        }
+    }
+
+    /** 让位预览 (v30): 目标页签动画让入被拖页签的原槽位 (松手才提交) */
+    private void previewSwap(int a, int b) {
+        try {
+            if (pillViews == null || a < 0 || b < 0
+                    || a >= pillViews.length || b >= pillViews.length) {
+                return;
+            }
+            View vb = pillViews[b];
+            float d = pillSlots[a] - pillSlots[b];
+            if (vb != null) {
+                vb.animate().translationX(vertical ? 0f : d)
+                        .translationY(vertical ? d : 0f)
+                        .setDuration(140)
+                        .setInterpolator(new android.view.animation.
+                                DecelerateInterpolator()).start();
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
+    }
+
+    /** 复位让位预览 (回中/松手未换) */
+    private void resetSwapPreview() {
+        try {
+            if (pillViews == null) {
+                return;
+            }
+            for (View pv : pillViews) {
+                if (pv != null && (pv.getTranslationX() != 0f
+                        || pv.getTranslationY() != 0f)) {
+                    pv.animate().translationX(0f).translationY(0f)
+                            .setDuration(120).start();
+                }
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
+    }
+
+    /** 页签拖拽起拍 (v30) */
+    private void snapPills2() {
+    }
+
+    private int pillIndexAt(float rawY) {
+        try {
+            int[] ol = new int[2];
+            rail.getLocationOnScreen(ol);
+            float y = rawY - ol[1];
+            int n = pills.length;
+            if (n == 0 || pills[0] == null) {
+                return -1;
+            }
+            // v40: 直接按页签视图纵向区间命中 (rail 可能含 "+/笔" 等额外子项)
+            for (int i = 0; i < n; i++) {
+                View p = pills[i];
+                if (p == null) {
+                    continue;
+                }
+                if (y < p.getBottom()) {
+                    return i;
+                }
+            }
+            return n - 1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** 屏幕 X -> 胶囊签下标 (横排: 签在 hs>row 内, 滚动后仍可命中) */
+    private int pillIndexAtX(float rawX) {
+        if (pills.length == 0 || pills[0] == null) {
+            return -1;
+        }
+        android.view.ViewGroup row = (android.view.ViewGroup) pills[0].getParent();
+        int[] rl = new int[2];
+        row.getLocationOnScreen(rl);
+        float x = rawX - rl[0];
+        for (int i = 0; i < pills.length; i++) {
+            TextView tv = pills[i];
+            int left = tv.getLeft();
+            int right = left + tv.getWidth();
+            if (x >= left && x < right && tv.getWidth() > 0) {
+                return i;
+            }
+        }
+        return rawX >= rl[0] ? pills.length - 1 : 0;
+    }
+
+    /** 屏幕坐标 -> 页签下标 (快捷方式拖动落页命中; 沿轴 18dp 容差) */
+    public int pageIndexAtScreen(float rawX, float rawY) {
+        try {
+            if (pills.length == 0 || pills[0] == null) {
+                return -1;
+            }
+            int[] sl = new int[2];
+            getLocationOnScreen(sl);
+            // v35: 横向容差收窄 18dp -> 4dp —— 旧版沿伸入相邻应用列表列,
+            // 侧栏居右时右列落点全部被分页栏热区吃掉 (拖动换位松手回弹 /
+            // 误判跨页); 沿轴 (纵排上下 / 横排左右) 容差 18dp 保留
+            float pad = dp(4);
+            float padAxis = dp(18);
+            if (rawX < sl[0] - pad || rawX > sl[0] + getWidth() + pad) {
+                return -1;
+            }
+            if (vertical) {
+                if (rawY < sl[1] - padAxis || rawY > sl[1] + getHeight()
+                        + padAxis) {
+                    return -1;
+                }
+                return pillIndexAt(rawY);
+            }
+            android.view.ViewGroup row = (android.view.ViewGroup)
+                    pills[0].getParent();
+            int[] rl = new int[2];
+            row.getLocationOnScreen(rl);
+            if (rawY < rl[1] - pad || rawY > rl[1] + row.getHeight() + pad) {
+                return -1;
+            }
+            return pillIndexAtX(rawX);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
+     * v44 放大镜取数: 页签文字与页色 (拖项悬停分页栏时, 拖动瞄点旁的
+     * 局部放大镜显示被悬停页签的放大内容)。
+     */
+    public String pillTextAt(int idx) {
+        return Prefs.pageName(idx);
+    }
+
+    public int pillColorAt(int idx) {
+        return Prefs.pageColor(ctx, idx);
+    }
+
+    /** 交换两页数据 (名/色/页项), 当前页索引跟随; 原位刷新两枚胶囊签 (保触摸流) */
+    private void swapPages(int a, int b) {
+        if (a < 0 || b < 0 || a == b) {
+            return;
+        }
+        String na = Prefs.pageName(a);
+        String nb = Prefs.pageName(b);
+        Prefs.pageName(a, nb);
+        Prefs.pageName(b, na);
+        int ca = Prefs.pageColor(ctx, a);
+        int cb2 = Prefs.pageColor(ctx, b);
+        Prefs.pageColor(a, cb2);
+        Prefs.pageColor(b, ca);
+        String ia = Prefs.pageItems(a);
+        String ib = Prefs.pageItems(b);
+        Prefs.pageItems(a, ib);
+        Prefs.pageItems(b, ia);
+        int cur = Prefs.curTab();
+        if (cur == a) {
+            Prefs.curTab(b);
+        } else if (cur == b) {
+            Prefs.curTab(a);
+        }
+        refreshPill(a);
+        refreshPill(b);
+    }
+
+    /** 原位刷新一枚胶囊签 (文本/底色/重绑触摸下标; 签从 pills[] 取) */
+    private void refreshPill(int pageIdx) {
+        if (pageIdx < 0 || pageIdx >= pills.length || pills[pageIdx] == null) {
+            return;
+        }
+        TextView tv = pills[pageIdx];
+        boolean isCur = Prefs.curTab() == pageIdx;
+        tv.setText(Prefs.pageName(pageIdx));
+        stylePill(tv, pageIdx, isCur);
+        final int idx = pageIdx;
+        tv.setOnTouchListener(new OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                return pillTouch(v, idx, ev);
+            }
+        });
+        post(new Runnable() {
+            @Override
+            public void run() {
+                alignIndicator(false);
+            }
+        });
+    }
+
+    private void splashAt(View v) {
+        int[] cl = new int[2];
+        int[] ol = new int[2];
+        v.getLocationOnScreen(cl);
+        getLocationOnScreen(ol);
+        splash.fire(cl[0] - ol[0] + v.getWidth() / 2f,
+                cl[1] - ol[1] + v.getHeight() / 2f);
+    }
+
+    /** 指针对齐当前签 (布局后调用; animate = 切页滑动) */
+    private void alignIndicator(boolean animate) {
+        int cur = Prefs.curTab();
+        if (cur < 0 || cur >= pills.length || pills[cur] == null) {
+            return;
+        }
+        TextView tv = pills[cur];
+        if (tv.getWidth() <= 0) {
+            return;
+        }
+        int[] cl = new int[2];
+        int[] ol = new int[2];
+        tv.getLocationOnScreen(cl);
+        getLocationOnScreen(ol);
+        float cx = cl[0] - ol[0] + tv.getWidth() / 2f;
+        float bottom = cl[1] - ol[1] + tv.getHeight();
+        float w = Math.max(dp(14), tv.getWidth() * 0.5f);
+        if (vertical) {
+            // 侧栏 = 当前签身后抹痕云团 (无指针杆)
+            indicator.targetSmear(cl[0] - ol[0] + tv.getWidth() / 2f,
+                    cl[1] - ol[1] + tv.getHeight() / 2f,
+                    tv.getWidth() + dp(8), tv.getHeight() + dp(3), animate);
+        } else {
+            indicator.target(cx, bottom + dp(2.5f), w, dp(3), animate);
+        }
+    }
+
+    /**
+     * 当前页指示 (280ms 滑动): 底部 = 当前签下方圆角短杆; 侧栏 = 签身抹痕云团
+     * (羽化径向渐变 + 细蓝环, 无指针杆)。
+     */
+    static final class Indicator extends View {
+        private float tx = -1f;
+        private float ty;
+        private float tw;
+        private float th;
+        private float curX = -1f;
+        private float curY;
+        private boolean vert;
+        private boolean smear;
+        private float sw;
+        private float sh;
+        private ValueAnimator anim;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Indicator(Context c) {
+            super(c);
+        }
+
+        void target(float cx, float cy, float w, float h, boolean animate) {
+            vert = false;
+            smear = false;
+            tx = cx;
+            ty = cy;
+            tw = w;
+            th = h;
+            animateTo(animate);
+        }
+
+        void targetVertical(float cy, float cx, float w, float h, boolean animate) {
+            vert = true;
+            smear = false;
+            tx = cx;
+            ty = cy;
+            tw = h;
+            th = w;
+            animateTo(animate);
+        }
+
+        /** 侧栏抹痕云团 (中心 = 当前签中心, 尺寸 = 签身 + 余量) */
+        void targetSmear(float cx, float cy, float w, float h, boolean animate) {
+            vert = false;
+            smear = true;
+            tx = cx;
+            ty = cy;
+            sw = w;
+            sh = h;
+            tw = w;
+            th = h;
+            animateTo(animate);
+        }
+
+        private void animateTo(boolean animate) {
+            if (curX < 0 || !animate) {
+                curX = tx;
+                curY = ty;
+                invalidate();
+                return;
+            }
+            final float fromX = curX;
+            final float fromY = curY;
+            if (anim != null) {
+                anim.cancel();
+            }
+            anim = ValueAnimator.ofFloat(0f, 1f);
+            anim.setDuration(280);
+            anim.setInterpolator(new DecelerateInterpolator(1.3f));
+            anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(ValueAnimator a) {
+                    float t = (Float) a.getAnimatedValue();
+                    curX = fromX + (tx - fromX) * t;
+                    curY = fromY + (ty - fromY) * t;
+                    invalidate();
+                }
+            });
+            anim.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            if (curX < 0 || tw <= 0) {
+                return;
+            }
+            if (smear) {
+                // 抹痕云团: 径向羽化 (中心蓝, 向外淡出) + 细蓝环
+                float r = Math.max(sw, sh) * 0.62f;
+                p.setShader(new android.graphics.RadialGradient(
+                        curX, curY, Math.max(1f, r), new int[]{
+                        (INDICATOR_BLUE & 0x00FFFFFF) | 0x59000000,
+                        (INDICATOR_BLUE & 0x00FFFFFF) | 0x2E000000,
+                        (INDICATOR_BLUE & 0x00FFFFFF)}, new float[]{
+                        0f, 0.62f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+                p.setStyle(Paint.Style.FILL);
+                c.drawRoundRect(curX - sw / 2f, curY - sh / 2f,
+                        curX + sw / 2f, curY + sh / 2f,
+                        sh / 2f, sh / 2f, p);
+                p.setShader(null);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dpC(1.6f));
+                p.setColor((INDICATOR_BLUE & 0x00FFFFFF) | 0x8C000000);
+                c.drawRoundRect(curX - sw / 2f, curY - sh / 2f,
+                        curX + sw / 2f, curY + sh / 2f,
+                        sh / 2f, sh / 2f, p);
+                p.setStyle(Paint.Style.FILL);
+                return;
+            }
+            p.setColor(INDICATOR_BLUE);
+            if (vert) {
+                c.drawRoundRect(curX - th, curY - tw / 2f, curX, curY + tw / 2f,
+                        th / 2f, th / 2f, p);
+            } else {
+                c.drawRoundRect(curX - tw / 2f, curY - th, curX + tw / 2f, curY,
+                        th / 2f, th / 2f, p);
+            }
+        }
+
+        private float dpC(float v) {
+            return v * getResources().getDisplayMetrics().density;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            return false;
+        }
+    }
+
+    /** 点击水花环 (扩散 + 渐变内圈淡出) */
+    static final class Splash extends View {
+        private float sx;
+        private float sy;
+        private float sr;
+        private float st = 1f;
+        private ValueAnimator anim;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Splash(Context c) {
+            super(c);
+        }
+
+        void fire(float x, float y) {
+            sx = x;
+            sy = y;
+            st = 0;
+            if (anim != null) {
+                anim.cancel();
+            }
+            anim = ValueAnimator.ofFloat(0f, 1f);
+            anim.setDuration(520);
+            anim.setInterpolator(new DecelerateInterpolator(0.6f));
+            anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(ValueAnimator a) {
+                    st = (Float) a.getAnimatedValue();
+                    sr = dpC(16) + dpC(78) * st;
+                    invalidate();
+                }
+            });
+            anim.start();
+        }
+
+        private int dpC(float v) {
+            return Math.round(v * getResources().getDisplayMetrics().density);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            if (st < 1f) {
+                int a = (int) (0x77 * (1f - st));
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(1f, dpC(2.2f) * (1f - st)));
+                p.setColor((INDICATOR_BLUE & 0x00FFFFFF) | (a << 24));
+                c.drawCircle(sx, sy, sr, p);
+                p.setStyle(Paint.Style.FILL);
+                p.setShader(new android.graphics.RadialGradient(sx, sy,
+                        Math.max(1f, sr),
+                        new int[]{(INDICATOR_BLUE & 0x00FFFFFF) | ((int) (0x55 * (1f - st)) << 24),
+                                (INDICATOR_BLUE & 0x00FFFFFF) | 0},
+                        new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+                c.drawCircle(sx, sy, sr, p);
+                p.setShader(null);
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            return false;
+        }
+    }
+
+    /** 弹窗输入框字色 (v26): 按弹窗主题实际底色取黑/白 (弹窗共用, v31 迁留) */
+    public static void applyDialogInkPublic(android.app.Dialog d,
+                                            android.widget.EditText et) {
+        try {
+            boolean dark = Palette.isDialogDark(d);
+            if (et != null) {
+                et.setTextColor(dark ? 0xFFF2F5F9 : 0xFF16191D);
+                et.setHintTextColor(dark ? 0xFF9AA3AD : 0xFF7A848E);
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
+    }
+}

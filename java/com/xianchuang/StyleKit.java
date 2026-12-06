@@ -1,0 +1,2122 @@
+package com.xianchuang;
+
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PathMeasure;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+
+/**
+ * 图标样式引擎 (舷窗 移植 v85 IconStyle 渲染管线, 零依赖):
+ * - 形状 18 式: 圆月/方圆/月门/枕风/破空/卷轴/五印/宝钻/珑方/蜂巢/四瓣/
+ *   千瓣/云朵/桃符/浮梦/纸鸢/折扇/灯笼 (包围盒归一满幅居中);
+ * - 风格 9 式: 扁平/描边/雕刻/玻璃/霓虹/像素/颗粒/手绘/雾凇
+ *   (玻璃 = 玻璃底 + 烟雾涡纹 + 白高光双圈 + 通透蒙版层);
+ * - 纹路 12 式: 形状内雕纹 (单元笔路平铺, 由 TextureKit 提供单元);
+ * - 入口 transformSquare: 形状蒙形 -> 风格 -> 纹路 -> 形状收边 (零溢出)。
+ */
+public final class StyleKit {
+
+    private StyleKit() {
+    }
+
+    static final int FALLBACK_TINT = 0xFF5698C3;
+    private static final float SOLID_COVER = 0.55f;
+    private static final int MAX_DIST2 = 60 * 60;
+
+    /** Launcher3 iconloaderlib 同源常量: getExtraInsetFraction() = 0.25,
+     *  LEGACY_ICON_SCALE = 0.7 / (1 + 2 * 0.25) ≈ 0.4667 */
+    private static final float EXTRA_INSET = 0.25f;
+    private static final float LEGACY_ICON_SCALE =
+            0.7f * (1f / (1f + 2f * EXTRA_INSET));
+
+    private static final HashMap<String, Bitmap> CACHE = new HashMap<String, Bitmap>();
+    private static final int CACHE_MAX = 96;
+
+    /** 形状/风格/纹路 变更后调: 清缓存全量重绘 */
+    public static void purge() {
+        synchronized (CACHE) {
+            CACHE.clear();
+        }
+        synchronized (MASK_CACHE) {
+            MASK_CACHE.clear();
+        }
+    }
+
+    /* ---------------- 入口 ---------------- */
+
+    /**
+     * 方形图标位图完整重绘 (形状蒙形 + 风格 + 纹路 + 收边)。
+     * style=0 且 pattern=0 时仅返回形状蒙形结果 (扁平)。
+     */
+    public static Bitmap transformSquare(Bitmap sq, int shape, int style,
+                                         int pattern) {
+        return transformSquare(sq, shape, style, pattern, 0, 0, 0, 0, 0);
+    }
+
+    /**
+     * 方形图标位图完整重绘 (v24 重载): plate = 底板色 (页色) —— 原图四角
+     * 透明的图标 (圆形/圆角原图) 以色板填满形状后再铺原图, 形状切换对
+     * 无前景的基础应用同样可见; gr/gc/grows/gcols = 拼图排版坐标。
+     */
+    public static Bitmap transformSquare(Bitmap sq, int shape, int style,
+                                         int pattern, int plate,
+                                         int gr, int gc, int grows, int gcols) {
+        try {
+            int s = sq.getWidth();
+            int base = Palette.dominantColor(sq);
+            Path sp = shapePath(shape, s, gr, gc, grows, gcols);
+            // v30: octopi 式本体裁形 —— 图标本体直接裁进目标形状, 不再垫
+            // 背景层/不再提取字形 (修 "扁平风格下原图标恒有背景层");
+            // 不满幅的本体 (透明角/字形图) 先按不包围盒放大裁满
+            Bitmap src = fillSquare(sq);
+            // v32: 蒙形/收边全部改像素级 alpha 乘法 —— 部分机型 (HyperOS
+            // 等) PorterDuff DST_IN 与 clipPath 对位图合成静默失效, 毛绒/
+            // 描边/扁平等无底板风格直接溢出成方盘; drawPath 填充栅格化
+            // 恒可用 (雾凇/玻璃底盘恒成形的同源路径), 形状随选择恒成立
+            Bitmap out = maskByPixels(src, shape, sp, gr, gc, grows, gcols);
+            out = applyStyle(out, style, shape, base, sq);
+            out = overlayPattern(out, pattern, shape, base, s);
+            // 瓦当: 在端面内绘制瓦当纹线条 (同心圆 + 放射线 + 内环)
+            if (shape == 18) {
+                drawEaveInner(out, base, s);
+            }
+            // 终局像素级形状收边 (风格/纹路任何一层都不越界)
+            return maskByPixels(out, shape,
+                    shapePath(shape, s, gr, gc, grows, gcols),
+                    gr, gc, grows, gcols);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 形状栅格蒙版缓存 (键 = 形状|尺寸|拼图坐标; 上限 24) */
+    private static final HashMap<String, Bitmap> MASK_CACHE =
+            new HashMap<String, Bitmap>();
+
+    private static Bitmap shapeMask(int s, int shape, Path sp, int gr,
+                                    int gc, int grows, int gcols) {
+        String key = shape + "|" + s + "|" + gr + "," + gc + ","
+                + grows + "," + gcols;
+        synchronized (MASK_CACHE) {
+            Bitmap hit = MASK_CACHE.get(key);
+            if (hit != null && !hit.isRecycled()) {
+                return hit;
+            }
+        }
+        Bitmap m = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        Canvas mc = new Canvas(m);
+        Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mp.setStyle(Paint.Style.FILL);
+        mp.setColor(0xFFFFFFFF);
+        mc.drawPath(sp, mp);
+        synchronized (MASK_CACHE) {
+            if (MASK_CACHE.size() >= 24) {
+                MASK_CACHE.clear();
+            }
+            MASK_CACHE.put(key, m);
+        }
+        return m;
+    }
+
+    /**
+     * 像素级形状蒙形 (v32): 栅格化形状路径为 alpha 蒙版, 逐像素
+     * dst.alpha x mask.alpha —— 不依赖 PorterDuff/clipPath (部分机型
+     * 合成失效的根因绕开), RGB 原样保留。
+     */
+    private static Bitmap maskByPixels(Bitmap src, int shape, Path sp,
+                                       int gr, int gc, int grows, int gcols) {
+        try {
+            int s = src.getWidth();
+            int n = s * s;
+            int[] px = new int[n];
+            src.getPixels(px, 0, s, 0, 0, s, s);
+            Bitmap mb = shapeMask(s, shape, sp, gr, gc, grows, gcols);
+            int[] mx = new int[n];
+            mb.getPixels(mx, 0, s, 0, 0, s, s);
+            for (int i = 0; i < n; i++) {
+                int ma = mx[i] >>> 24;
+                if (ma == 0) {
+                    px[i] = 0;
+                } else if (ma < 255) {
+                    int a = ((px[i] >>> 24) * ma / 255) & 0xFF;
+                    px[i] = (a << 24) | (px[i] & 0x00FFFFFF);
+                }
+            }
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            out.setPixels(px, 0, s, 0, 0, s, s);
+            return out;
+        } catch (Throwable t) {
+            return maskByPath(src, sp);
+        }
+    }
+
+    /**
+     * 本体裁满 (v30 octopi 式): 原图不透明包围盒不满幅时, 将其放大居中
+     * 裁满画布 (crop-to-fill) —— 圆形/留白原图也能填满目标形状; 满幅
+     * 本体原样返回 (零开销)。
+     * v37: 透明 PNG 守卫 —— 不透明覆盖率 < 50% 的贴片型透明图标
+     * (抠图/透明 png, 如深底小图案外圈全透明) 不再被当 "小本体" 放大
+     * 2.4 倍裁满: 放大后常裁进渐变光晕内部, 整枚图标退化成一块纯色圆
+     * ("添加透明 png 图标显示错误" 的根源); 改按原样绘入形状蒙版,
+     * 图案/透明度与系统抽屉观感一致。
+     */
+    private static Bitmap fillSquare(Bitmap sq) {
+        try {
+            int s = sq.getWidth();
+            int step = Math.max(1, s / 72);
+            int minX = s;
+            int maxX = -1;
+            int minY = s;
+            int maxY = -1;
+            long opaque = 0;
+            long total = 0;
+            for (int y = 0; y < s; y += step) {
+                for (int x = 0; x < s; x += step) {
+                    total++;
+                    if ((sq.getPixel(x, y) >>> 24) >= 16) {
+                        opaque++;
+                        if (x < minX) {
+                            minX = x;
+                        }
+                        if (x > maxX) {
+                            maxX = x;
+                        }
+                        if (y < minY) {
+                            minY = y;
+                        }
+                        if (y > maxY) {
+                            maxY = y;
+                        }
+                    }
+                }
+            }
+            if (maxX < 0) {
+                return sq;
+            }
+            float cov = opaque / (float) Math.max(1, total);
+            if (cov < 0.50f) {
+                return sq;                        // v37: 透明贴片原样绘入
+            }
+            float bw = (maxX - minX + step) / (float) s;
+            float bh = (maxY - minY + step) / (float) s;
+            if (cov >= 0.90f && bw >= 0.96f && bh >= 0.96f) {
+                return sq;                            // 满幅本体
+            }
+            int cw = maxX - minX + step;
+            int ch = maxY - minY + step;
+            float k;
+            if (bw >= 0.96f && bh >= 0.96f) {
+                // 包围盒已满幅但覆盖率不足 (圆形/花形本体) -> 适度放大裁角
+                k = 1.25f;
+            } else {
+                // 本体居中偏小 (字形/留白原图) -> 放大包围盒裁满
+                k = Math.min(s / (float) Math.max(cw, ch), 2.4f);
+            }
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(out);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG
+                    | Paint.FILTER_BITMAP_FLAG);
+            android.graphics.Rect srcR = new android.graphics.Rect(
+                    Math.max(0, minX), Math.max(0, minY),
+                    Math.min(s, maxX + step), Math.min(s, maxY + step));
+            float dw = cw * k;
+            float dh = ch * k;
+            android.graphics.RectF dstR = new android.graphics.RectF(
+                    (s - dw) / 2f, (s - dh) / 2f,
+                    (s + dw) / 2f, (s + dh) / 2f);
+            cv.drawBitmap(sq, srcR, dstR, p);
+            return out;
+        } catch (Throwable t) {
+            return sq;
+        }
+    }
+
+    /** 原图四边/四角是否透明 (透明底的圆形/圆角图标, 形状蒙形后剪形不可见) */
+    public static boolean cornersTransparent(Bitmap b) {
+        try {
+            int w = b.getWidth();
+            int h = b.getHeight();
+            if (w < 8 || h < 8) {
+                return false;
+            }
+            int[] xs = {2, w - 3, 2, w - 3, w / 2, w / 2, 1, w - 2};
+            int[] ys = {2, 2, h - 3, h - 3, 1, h - 2, h / 2, h / 2};
+            int opaque = 0;
+            for (int i = 0; i < xs.length; i++) {
+                if ((b.getPixel(Math.max(0, Math.min(w - 1, xs[i])),
+                        Math.max(0, Math.min(h - 1, ys[i]))) >>> 24) >= 16) {
+                    opaque++;
+                }
+            }
+            return opaque < 3;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 带缓存的应用图标重绘入口 (原图方形化后走 transformSquare) */
+    public static Bitmap transformCached(Bitmap src, int shape, int style,
+                                         int pattern) {
+        try {
+            if (src == null || src.getWidth() < 8) {
+                return null;
+            }
+            int side = Math.min(src.getWidth(), src.getHeight());
+            String key = shape + "|" + style + "|" + pattern + "|"
+                    + src.getWidth() + "x" + src.getHeight() + "|"
+                    + System.identityHashCode(src);
+            Bitmap hit;
+            synchronized (CACHE) {
+                hit = CACHE.get(key);
+            }
+            if (hit != null && !hit.isRecycled()) {
+                return hit;
+            }
+            Bitmap sq = squareCrop(src, side);
+            Bitmap out = transformSquare(sq, shape, style, pattern);
+            if (out == null) {
+                return null;
+            }
+            synchronized (CACHE) {
+                if (CACHE.size() >= CACHE_MAX) {
+                    CACHE.clear();
+                }
+                CACHE.put(key, out);
+            }
+            return out;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Bitmap squareCrop(Bitmap src, int side) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        if (w == side && h == side) {
+            return src;
+        }
+        Bitmap sq = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+        Canvas sc = new Canvas(sq);
+        android.graphics.Rect crop = new android.graphics.Rect(
+                (w - side) / 2, (h - side) / 2,
+                (w - side) / 2 + side, (h - side) / 2 + side);
+        sc.drawBitmap(src, crop, new android.graphics.Rect(0, 0, side, side), null);
+        return sq;
+    }
+
+    /* ---------------- 蒙形 ---------------- */
+
+    private static void overlayGlyph(Canvas oc, Bitmap sq, int s, int base) {
+        try {
+            int[] px = new int[s * s];
+            sq.getPixels(px, 0, s, 0, 0, s, s);
+            int[] gx = new int[s * s];
+            for (int i = 0; i < px.length; i++) {
+                int c = px[i];
+                if ((c >>> 24) >= 8 && dist2(c, base) > MAX_DIST2) {
+                    gx[i] = c;
+                }
+            }
+            Bitmap gl = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            gl.setPixels(gx, 0, s, 0, 0, s, s);
+            oc.drawBitmap(gl, 0f, 0f, null);
+        } catch (Throwable t) {
+            // 保底: 蒙形仍有效
+        }
+    }
+
+    private static Bitmap glyphMask(Bitmap sq, int s, int base) {
+        int[] px = new int[s * s];
+        try {
+            sq.getPixels(px, 0, s, 0, 0, s, s);
+        } catch (Throwable t) {
+            return null;
+        }
+        int[] gx = new int[s * s];
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            if ((c >>> 24) >= 8 && dist2(c, base) > MAX_DIST2) {
+                gx[i] = 0xFF000000 | (c & 0xFFFFFF);
+            }
+        }
+        Bitmap gl = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        gl.setPixels(gx, 0, s, 0, 0, s, s);
+        return gl;
+    }
+
+    private static Bitmap maskByPath(Bitmap sq, Path sp) {
+        try {
+            int s = sq.getWidth();
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            oc.drawBitmap(sq, 0f, 0f, null);
+            Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            mp.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+            oc.drawPath(sp, mp);
+            return out;
+        } catch (Throwable t) {
+            return sq;
+        }
+    }
+
+    /**
+     * 直接蒙形兑底 (v30 octopi 式): 风格/纹路管线不参与, 只保证形状轮廓
+     * —— 图标本体直接裁形 (不满幅本体先裁满), 不再铺底板色。供 AppRepo
+     * 兑底 (transformSquare 失败时形状恒可见)。v32: 像素级蒙形。
+     */
+    public static Bitmap maskShape(Bitmap sq, int shape, int plate,
+                                   int gr, int gc, int grows, int gcols) {
+        try {
+            int s = sq.getWidth();
+            Path sp = shapePath(shape, s, gr, gc, grows, gcols);
+            return maskByPixels(fillSquare(sq), shape, sp, gr, gc,
+                    grows, gcols);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 全图标蒙形 (v30 改为 octopi 式): 全部应用恒可换形, 图标本体直接
+     * 裁进目标形状, 不再垫底色盘/不再缩到盘心:
+     * - 自适应图标 (AdaptiveIconDrawable): 背景层/前景层各按自身语义
+     *   铺满 (层内建 108/72 安全区), 画布裁到目标形状 Path;
+     * - 非自适应图标: 原图满幅绘入 -> 不满幅本体按不包围盒放大裁满
+     *   (fillSquare, crop-to-fill) -> 形状裁切, 无底板无字提取;
+     * - 硬件位图机型逐层软绘兑底复用 v27 drawDrawableFallback。
+     * 失败返回 null (调用方兑回 maskShape)。
+     */
+    public static Bitmap launcherShape3(android.content.Context c, Drawable icon,
+                                        int shape, int plate,
+                                        int gr, int gc, int grows, int gcols) {
+        return launcherShape3(c, icon, shape, plate, gr, gc, grows, gcols, true);
+    }
+
+    /**
+     * 全图标蒙形 (v34 重载): zoomLegacy = false 时不做 fillSquare 放大 ——
+     * 供用户自备图片图标 (抠图透明 png / 导入图) 原样蒙形, 不再被当作
+     * 遗留小本体图标放大裁切 (修 "添加抠图出来的应用图标显示错误")。
+     */
+    public static Bitmap launcherShape3(android.content.Context c, Drawable icon,
+                                        int shape, int plate,
+                                        int gr, int gc, int grows, int gcols,
+                                        boolean zoomLegacy) {
+        try {
+            int size = AppRepo.iconPx(c);
+            Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            Path mask = shapePath(shape, size, gr, gc, grows, gcols);
+            int save = oc.save();
+            oc.clipPath(mask);
+            Paint ap = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            // v47: 应用图标 (zoomLegacy=true) 先铺页色底板再绘本体 ——
+            // 圆形/透明角图标裁 方圆 等形状时, 底板补齐四角, 形状轮廓可见;
+            // 用户自备图片 (zoomLegacy=false) 保持透明, 不垫底板
+            if (zoomLegacy) {
+                Paint pp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                pp.setColor(plate != 0 ? plate : FALLBACK_TINT);
+                oc.drawPath(mask, pp);
+            }
+            Drawable m;
+            try {
+                m = icon.mutate();
+            } catch (Throwable tm) {
+                m = icon;
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26
+                    && m instanceof android.graphics.drawable.AdaptiveIconDrawable) {
+                // 自适应: 双层全铺, 同 Launcher3 语义 (背景层自身即本体底)
+                android.graphics.drawable.AdaptiveIconDrawable ai =
+                        (android.graphics.drawable.AdaptiveIconDrawable) m;
+                Drawable[] layers = {ai.getBackground(), ai.getForeground()};
+                for (Drawable ly : layers) {
+                    if (ly == null) {
+                        continue;
+                    }
+                    Drawable lm;
+                    try {
+                        lm = ly.mutate();
+                    } catch (Throwable tm2) {
+                        lm = ly;
+                    }
+                    lm.setBounds(0, 0, size, size);
+                    try {
+                        lm.draw(oc);
+                    } catch (Throwable t0) {
+                        // 硬件位图等不可软绘 -> 逐层回退 (v27 同法)
+                        AppRepo.drawDrawableFallback(lm, oc, size);
+                    }
+                }
+            } else {
+                // v30: 非自适应 = 本体满幅绘入 (不再底色盘 + 盘心缩放);
+                // 不可软绘时逐层拆画兑底后再裁形
+                Bitmap raw = Bitmap.createBitmap(size, size,
+                        Bitmap.Config.ARGB_8888);
+                Canvas rc = new Canvas(raw);
+                m.setBounds(0, 0, size, size);
+                try {
+                    m.draw(rc);
+                } catch (Throwable t1) {
+                    AppRepo.drawDrawableFallback(m, rc, size);
+                }
+                // v38: 非自适应源图一律 fillSquare 量形后绘入 —— 用户自备
+                // 圆形/圆角图标 (四角透明) 蒙形只裁到圆形本体, 形状栏
+                // (方圆/枕风等非圆形状) 恒 "不生效" 的根源; 现按 v37 覆盖
+                // 率守卫统一量形: 满幅本体/低覆盖率贴片原样, 圆形本体适度
+                // 放大裁满, 形状随选择恒成立 (zoomLegacy 参数退役保留)。
+                Bitmap fill = fillSquare(raw);
+                oc.drawBitmap(fill, 0f, 0f, ap);
+            }
+            oc.restoreToCount(save);
+            // v32: 像素级二次收边 —— clipPath 在部分机型静默失效
+            // (云雷纹溢出方盘的同源根因), 无论 clip 是否生效恒按形状收边
+            return maskByPixels(out, shape,
+                    shapePath(shape, size, gr, gc, grows, gcols),
+                    gr, gc, grows, gcols);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /* ---------------- 风格 9 式 ---------------- */
+
+    private static Bitmap applyStyle(Bitmap in, int style, int shape, int base,
+                                     Bitmap sq) {
+        try {
+            int s = in.getWidth();
+            switch (style) {
+                case 1: {                               // 描边: 剪影外轮廓描边
+                    Canvas c = new Canvas(in);
+                    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    float sw = Math.max(2f, s * 0.05f);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(sw);
+                    p.setColor(strokeColor(base));
+                    Path mid = silhouettePath(shape, s - sw);
+                    Matrix mm = new Matrix();
+                    mm.postTranslate(sw / 2f, sw / 2f);
+                    Path midT = new Path();
+                    mid.transform(mm, midT);
+                    c.drawPath(midT, p);
+                    return in;
+                }
+                case 2:                                 // 雕刻: 竖向明暗渐变底 + 底缘暗边
+                    return gradStyle(in, shape, base, sq, s);
+                case 3:                                 // 玻璃 (含通透蒙版层)
+                    return glassStyle(in, shape, base, sq, s);
+                case 4:                                 // 霓虹
+                    return neonStyle(in, shape, base, sq, s);
+                case 5: {                               // 像素
+                    int cells = Math.max(4, s / 10);
+                    Bitmap small = Bitmap.createScaledBitmap(in, cells, cells, false);
+                    return Bitmap.createScaledBitmap(small, s, s, false);
+                }
+                case 6:                                 // 颗粒
+                    return grainStyle(in, shape, base, sq, s);
+                case 7:                                 // 手绘 (歪扭双圈线)
+                    return sketchStyle(in, shape, base, sq, s);
+                case 8:                                 // 凝霜 (v20: 冰霜覆盖, 替换晕染)
+                    return frostGlazeStyle(in, shape, base, sq, s);
+                case 9:                                 // 雾凇 (冰羽霜晶)
+                    return frostStyle(in, shape, base, sq, s);
+                case 10:                                // 毛绒 (柔化 + 绒毛内缘 + 细颗粒)
+                    return plushStyle(in, shape, base, s);
+                default:
+                    return in;                          // 0 扁平
+            }
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    /** 雕刻: 竖直渐变底 (上亮下暗) + 底缘暗边 */
+    private static Bitmap gradStyle(Bitmap in, int shape, int base, Bitmap sq,
+                                    int s) {
+        try {
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            int fill = (base == 0) ? FALLBACK_TINT : base;
+            int lite = lighten(fill, 0.35f);
+            int dark = darken(fill, 0.35f);
+            Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fp.setShader(new LinearGradient(0, 0, 0, s, lite, dark,
+                    Shader.TileMode.CLAMP));
+            oc.drawPath(shapePath(shape, s), fp);
+            Bitmap gl = glyphMask(sq, s, fill);
+            if (gl != null) {
+                oc.drawBitmap(gl, 0f, 0f, null);
+            }
+            Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+            rim.setStyle(Paint.Style.STROKE);
+            rim.setStrokeWidth(Math.max(2f, s * 0.035f));
+            rim.setColor(darken(fill, 0.28f));
+            oc.save();
+            oc.clipRect(0, s * 0.62f, s, s);
+            oc.drawPath(shapePath(shape, Math.round(s - rim.getStrokeWidth())), rim);
+            oc.restore();
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    /**
+     * 玻璃: ① 玻璃底 (页色深底竖渐变) ② 烟雾涡纹 (深浅双层贝塞尔涡带)
+     * ③ 白高光双圈 (外亮内淡) ④ 顶部斜向高光带 + 下缘反光
+     * ⑤ 通透蒙版层 (斜向白纱, v4 新增: 半透明白罩, 玻璃更通透)
+     * ⑥ 前景字形 提饱和置顶。
+     */
+    private static Bitmap glassStyle(Bitmap in, int shape, int base, Bitmap sq,
+                                     int s) {
+        try {
+            int fill = (base == 0) ? FALLBACK_TINT : base;
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            Path sil = silhouettePath(shape, s);
+            // ① 玻璃底
+            Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fp.setShader(new LinearGradient(0, 0, 0, s,
+                    (fill & 0x00FFFFFF) | 0xAE000000,
+                    darken((fill & 0x00FFFFFF) | 0xC8000000, 0.34f),
+                    Shader.TileMode.CLAMP));
+            oc.drawPath(sil, fp);
+            // ② 烟雾涡纹
+            java.util.Random rnd = new java.util.Random(s * 41L + 17L);
+            oc.save();
+            oc.clipPath(sil);
+            Paint smD = new Paint(Paint.ANTI_ALIAS_FLAG);
+            smD.setStyle(Paint.Style.STROKE);
+            smD.setStrokeWidth(Math.max(3f, s * 0.075f));
+            smD.setStrokeCap(Paint.Cap.ROUND);
+            smD.setColor(0x66000000 | (darken(fill, 0.42f) & 0xFFFFFF));
+            Paint smL = new Paint(Paint.ANTI_ALIAS_FLAG);
+            smL.setStyle(Paint.Style.STROKE);
+            smL.setStrokeWidth(Math.max(2f, s * 0.042f));
+            smL.setStrokeCap(Paint.Cap.ROUND);
+            smL.setColor(0x5C000000 | (lighten(fill, 0.30f) & 0xFFFFFF));
+            for (int v = 0; v < 3; v++) {
+                float cy = s * (0.22f + 0.28f * v)
+                        + s * (rnd.nextFloat() - 0.5f) * 0.06f;
+                float amp = s * (0.10f + rnd.nextFloat() * 0.07f);
+                Path sw = new Path();
+                sw.moveTo(-0.1f * s, cy);
+                sw.cubicTo(s * 0.25f, cy - amp, s * 0.55f, cy + amp,
+                        s * 1.1f, cy - amp * 0.4f);
+                oc.drawPath(sw, smD);
+                Path sw2 = new Path();
+                float cy2 = cy + s * 0.05f;
+                sw2.moveTo(-0.1f * s, cy2);
+                sw2.cubicTo(s * 0.30f, cy2 + amp * 0.8f, s * 0.60f,
+                        cy2 - amp * 0.7f, s * 1.1f, cy2 + amp * 0.3f);
+                oc.drawPath(sw2, smL);
+            }
+            // ④a 顶部斜向高光带
+            Paint hg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            hg.setShader(new LinearGradient(0, 0, s * 0.9f, s * 0.9f,
+                    0x5CFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+            oc.drawPaint(hg);
+            // ④b 下缘反光
+            Paint hg2 = new Paint(Paint.ANTI_ALIAS_FLAG);
+            hg2.setShader(new LinearGradient(0, s * 0.62f, 0, s,
+                    0x00FFFFFF, 0x2EFFFFFF, Shader.TileMode.CLAMP));
+            oc.drawPaint(hg2);
+            // ⑤ 通透蒙版层: 斜向白纱 (整面半透罩, 玻璃通透感)
+            Paint veil = new Paint(Paint.ANTI_ALIAS_FLAG);
+            veil.setShader(new LinearGradient(0, 0, s, s,
+                    0x38FFFFFF, 0x10FFFFFF, Shader.TileMode.CLAMP));
+            oc.drawPaint(veil);
+            oc.restore();
+            // ⑥ 前景字形 提饱和置顶
+            Bitmap gl = glyphMask(sq, s, fill);
+            if (gl != null) {
+                oc.drawBitmap(gl, 0f, 0f, paintOf(satMatrix(1.25f)));
+            }
+            // ③ 白高光双圈
+            Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bp.setStyle(Paint.Style.STROKE);
+            bp.setStrokeWidth(Math.max(2f, s * 0.032f));
+            bp.setColor(0xE9FFFFFF);
+            oc.drawPath(sil, bp);
+            Paint bpIn = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bpIn.setStyle(Paint.Style.STROKE);
+            bpIn.setStrokeWidth(Math.max(1.2f, s * 0.016f));
+            bpIn.setColor(0x50FFFFFF);
+            oc.drawPath(silhouettePath(shape, Math.round(s * 0.94f)), bpIn);
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    /** 颗粒: 原样 + 全域噪点层 (内缩 1.5% 收边) */
+    private static Bitmap grainStyle(Bitmap in, int shape, int base, Bitmap sq,
+                                     int s) {
+        try {
+            Bitmap out = in.copy(Bitmap.Config.ARGB_8888, true);
+            Canvas oc = new Canvas(out);
+            int[] noise = new int[s * s];
+            java.util.Random rnd = new java.util.Random(s * 17L + 3L);
+            for (int i = 0; i < noise.length; i++) {
+                int v = rnd.nextInt(255);
+                int a = 26 + (v % 22);
+                noise[i] = (a << 24) | (v << 16) | (v << 8) | v;
+            }
+            Bitmap nb = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            nb.setPixels(noise, 0, s, 0, 0, s, s);
+            Path inset = shapePath(shape, s);
+            try {
+                RectF b = new RectF();
+                inset.computeBounds(b, true);
+                Matrix m = new Matrix();
+                m.setScale(0.985f, 0.985f, b.centerX(), b.centerY());
+                Path np = new Path();
+                inset.transform(m, np);
+                inset = np;
+            } catch (Throwable t2) {
+                // 用原形状
+            }
+            Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            mp.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+            Bitmap clipped = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas cc = new Canvas(clipped);
+            cc.drawBitmap(nb, 0f, 0f, null);
+            cc.drawPath(inset, mp);
+            oc.drawBitmap(clipped, 0f, 0f, null);
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    /** 手绘: 页色底形 + 外侧歪扭双圈 + 前景字形 (置顶) */
+    private static Bitmap sketchStyle(Bitmap in, int shape, int base, Bitmap sq,
+                                      int s) {
+        try {
+            int fill = (base == 0) ? FALLBACK_TINT : base;
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fp.setShader(new LinearGradient(0, 0, 0, s,
+                    lighten(fill, 0.16f), darken(fill, 0.22f),
+                    Shader.TileMode.CLAMP));
+            oc.drawPath(shapePath(shape, s), fp);
+            Path sp0 = shapePath(shape, s);
+            Path outer = new Path();
+            try {
+                outer.op(sp0, new Path(sp0), Path.Op.UNION);
+            } catch (Throwable tU78) {
+                outer.set(sp0);
+            }
+            Paint wob = new Paint(Paint.ANTI_ALIAS_FLAG);
+            wob.setStyle(Paint.Style.STROKE);
+            wob.setStrokeWidth(Math.max(2f, s * 0.030f));
+            wob.setStrokeJoin(Paint.Join.ROUND);
+            wob.setColor(darken(fill, 0.50f));
+            float[] scales = {1.0f, 1.045f};
+            for (int ring = 0; ring < 2; ring++) {
+                Path sp = outer;
+                if (scales[ring] != 1f) {
+                    Matrix gm = new Matrix();
+                    gm.postScale(scales[ring], scales[ring], s / 2f, s / 2f);
+                    Path sc = new Path();
+                    outer.transform(gm, sc);
+                    sp = sc;
+                }
+                Path p = wobblePath(sp, s, s * 7L + 11L + ring * 977L);
+                if (p != null) {
+                    oc.drawPath(p, wob);
+                }
+            }
+            Bitmap gl = glyphMask(sq, s, fill);
+            if (gl != null) {
+                drawSketchGlyph(oc, gl, fill, s);
+                oc.drawBitmap(gl, 0f, 0f, null);
+            }
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    private static void drawSketchGlyph(Canvas oc, Bitmap gl, int fill, int s) {
+        try {
+            Paint sk = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sk.setStyle(Paint.Style.STROKE);
+            sk.setStrokeJoin(Paint.Join.ROUND);
+            sk.setStrokeCap(Paint.Cap.ROUND);
+            sk.setStrokeWidth(Math.max(2f, s * 0.026f));
+            sk.setColor(darken(fill, 0.50f));
+            Path ctr = glyphContourPath(gl, s);
+            if (ctr != null) {
+                float[] scales = {0.994f, 1.012f};
+                for (int r = 0; r < 2; r++) {
+                    Path seg = ctr;
+                    if (scales[r] != 1f) {
+                        Matrix gm = new Matrix();
+                        gm.postScale(scales[r], scales[r], s / 2f, s / 2f);
+                        Path sc = new Path();
+                        ctr.transform(gm, sc);
+                        seg = sc;
+                    }
+                    Path w = wobblePath(seg, s, s * 13L + 29L + r * 613L);
+                    if (w != null) {
+                        oc.drawPath(w, sk);
+                    }
+                }
+                return;
+            }
+            Paint sh = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sh.setColor(0x55000000 | (darken(fill, 0.50f) & 0xFFFFFF));
+            float off = Math.max(1.5f, s * 0.015f);
+            oc.drawBitmap(gl, off, off * 0.6f, sh);
+            oc.drawBitmap(gl, -off * 0.7f, off * 0.8f, sh);
+        } catch (Throwable t) {
+            // 忽略
+        }
+    }
+
+    private static Path glyphContourPath(Bitmap gl, int s) {
+        try {
+            if (gl == null || gl.isRecycled() || gl.getWidth() != s) {
+                return null;
+            }
+            int step = Math.max(2, s / 48);
+            int w = gl.getWidth();
+            int h = gl.getHeight();
+            int[] px = new int[w * h];
+            gl.getPixels(px, 0, w, 0, 0, w, h);
+            int solid = 0;
+            int total = 0;
+            for (int y = 0; y < h; y += step) {
+                for (int x = 0; x < w; x += step) {
+                    total++;
+                    if ((px[y * w + x] >>> 24) >= 96) {
+                        solid++;
+                    }
+                }
+            }
+            if (total <= 0 || solid * 2 >= total) {
+                return null;
+            }
+            Path p = new Path();
+            boolean any = false;
+            for (int y = 0; y < h; y += step) {
+                boolean run = false;
+                for (int x = 0; x <= w; x += step) {
+                    boolean on = x < w && (px[y * w + x] >>> 24) >= 96;
+                    if (on && !run) {
+                        p.moveTo(x, y);
+                        run = true;
+                        any = true;
+                    } else if (!on && run) {
+                        p.lineTo(x, y);
+                        p.lineTo(x, y + step);
+                        p.lineTo(x - step, y + step);
+                        p.close();
+                        run = false;
+                    }
+                }
+                if (run) {
+                    p.lineTo(w, y);
+                    p.lineTo(w, y + step);
+                    p.close();
+                }
+            }
+            return any ? p : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 沿路径轮廓法向抖动重描 (手绘歪扭线) */
+    private static Path wobblePath(Path src, float s, long seed) {
+        try {
+            PathMeasure pm = new PathMeasure(src, false);
+            if (pm.getLength() <= 0) {
+                return null;
+            }
+            Path out = new Path();
+            java.util.Random rnd = new java.util.Random(seed);
+            float[] pos = new float[2];
+            float[] tan = new float[2];
+            do {
+                float len = pm.getLength();
+                int steps = Math.max(26, Math.min(96, (int) (len / (s * 0.02f))));
+                float phase = rnd.nextFloat() * 6.2831853f;
+                for (int i = 0; i <= steps; i++) {
+                    pm.getPosTan(len * i / steps, pos, tan);
+                    float off = (float) Math.sin(i * 0.55 + phase) * s * 0.016f
+                            + (rnd.nextFloat() - 0.5f) * s * 0.015f;
+                    float nx = -tan[1];
+                    float ny = tan[0];
+                    if (i == 0) {
+                        out.moveTo(pos[0] + nx * off, pos[1] + ny * off);
+                    } else {
+                        out.lineTo(pos[0] + nx * off, pos[1] + ny * off);
+                    }
+                }
+                out.close();
+            } while (pm.nextContour());
+            return out;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 毛绒: 整体柔化 (缩放模糊) + 细颗粒 (棉绒质感) + 顶部柔光 + 绒毛内缘
+     * (沿轮廓边界向内画随机短绒, 明暗两色交替 -> 毛绒绒边)。
+     */
+    private static Bitmap plushStyle(Bitmap in, int shape, int base, int s) {
+        try {
+            int small = Math.max(6, s / 3);
+            Bitmap soft = Bitmap.createScaledBitmap(in, small, small, false);
+            soft = Bitmap.createScaledBitmap(soft, s, s, true);
+            int[] px = new int[s * s];
+            soft.getPixels(px, 0, s, 0, 0, s, s);
+            int[] a = new int[s * s];
+            long seed = 0x9E3779B9L ^ (s * 131L);
+            for (int y = 0; y < s; y++) {
+                float lit = (1f - y / (float) s) * 0.16f;
+                for (int x = 0; x < s; x++) {
+                    int i = y * s + x;
+                    int al = px[i] >>> 24;
+                    a[i] = al;
+                    if (al < 8) {
+                        continue;
+                    }
+                    seed = seed * 6364136223846793005L + 1442695040888963407L;
+                    int n = (int) ((seed >>> 33) % 29) - 14;          // -14..14 细颗粒
+                    int r = clamp8(((px[i] >> 16) & 0xFF) + n);
+                    int g = clamp8(((px[i] >> 8) & 0xFF) + n);
+                    int b = clamp8((px[i] & 0xFF) + n);
+                    r = clamp8(Math.round(r + (255 - r) * lit));
+                    g = clamp8(Math.round(g + (255 - g) * lit));
+                    b = clamp8(Math.round(b + (255 - b) * lit));
+                    px[i] = (al << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            out.setPixels(px, 0, s, 0, 0, s, s);
+            Canvas oc = new Canvas(out);
+            // 外层绒雾: 轮廓放大 2% 的柔光晕 (仍被终局形状收边)
+            Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
+            halo.setStyle(Paint.Style.STROKE);
+            halo.setStrokeWidth(Math.max(4f, s * 0.095f));
+            halo.setColor((lighten(base == 0 ? FALLBACK_TINT : base, 0.42f)
+                    & 0x00FFFFFF) | 0x50000000);
+            oc.drawPath(shapePath(shape, s), halo);
+            Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fp.setStyle(Paint.Style.STROKE);
+            fp.setStrokeCap(Paint.Cap.ROUND);
+            fp.setStrokeWidth(Math.max(1.8f, s * 0.030f));
+            int lite = lighten(base == 0 ? FALLBACK_TINT : base, 0.62f);
+            int dark = darken(base == 0 ? FALLBACK_TINT : base, 0.62f);
+            // 绒毛内缘: 边界像素向内画短绒 (明暗两色交替 -> 毛绒绒边)
+            for (int y = 1; y < s - 1; y++) {
+                for (int x = 1; x < s - 1; x++) {
+                    int i = y * s + x;
+                    if (a[i] < 120) {
+                        continue;
+                    }
+                    boolean edge = a[i - 1] < 40 || a[i + 1] < 40
+                            || a[i - s] < 40 || a[i + s] < 40;
+                    if (!edge) {
+                        continue;
+                    }
+                    int dx = a[i - 1] - a[i + 1];
+                    int dy = a[i - s] - a[i + s];
+                    float len = s * (0.090f + 0.110f * ((x * 7 + y * 13) % 7) / 7f);
+                    float mag = Math.max(1f, (float) Math.sqrt(dx * dx + dy * dy));
+                    float ux = dx / mag;
+                    float uy = dy / mag;
+                    fp.setColor(((x + y) & 1) == 0 ? lite : dark);
+                    oc.drawLine(x, y, x + ux * len, y + uy * len, fp);
+                    // 第二层反向短绒, 增强绒感
+                    if (((x * 3 + y * 5) & 3) == 0) {
+                        fp.setColor(lite);
+                        oc.drawLine(x, y, x - ux * len * 0.55f,
+                                y - uy * len * 0.55f, fp);
+                    }
+                }
+            }
+            // 顶部柔光 (毛绒受光面)
+            Paint shine = new Paint(Paint.ANTI_ALIAS_FLAG);
+            shine.setShader(new android.graphics.RadialGradient(
+                    s * 0.36f, s * 0.26f, s * 0.52f,
+                    new int[]{0x3CFFFFFF, 0x00FFFFFF}, new float[]{0f, 1f},
+                    android.graphics.Shader.TileMode.CLAMP));
+            oc.drawPath(shapePath(shape, s), shine);
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    /**
+     * 凝霜 (v20 新增, 替代晕染): 冰霜覆盖意境 ——
+     * ① 冷色雪覆底 (页色冷化 + 自上而下白霜渐变); ② 冰羽晶 (自外缘向内
+     * 分叉的细白羽线, 种子由底色定, 恒定可复现); ③ 霜缘 (内缩一圈厚白霜);
+     * ④ 冰晶粒 (随机小亮点); ⑤ 前景字形提亮置顶。
+     */
+    private static Bitmap frostGlazeStyle(Bitmap in, int shape, int base,
+                                          Bitmap sq, int s) {
+        try {
+            int fill = (base == 0) ? FALLBACK_TINT : base;
+            int cold = frostCool(fill);
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            // ① 冷化雪覆底 + 竖向白霜渐变
+            Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fp.setColor(cold);
+            oc.drawPath(shapePath(shape, s), fp);
+            fp.setShader(new LinearGradient(0, 0, 0, s,
+                    0xE6FFFFFF, 0x40D6E8F2, Shader.TileMode.CLAMP));
+            oc.drawPath(shapePath(shape, s), fp);
+            // ② 冰羽晶 (自外缘向内分叉; 确定性种子)
+            Path feather = new Path();
+            long seed = (fill & 0xFFFFFFL) * 1315423911L + 97L;
+            java.util.Random rnd = new java.util.Random(seed);
+            Paint flake = new Paint(Paint.ANTI_ALIAS_FLAG);
+            flake.setStyle(Paint.Style.STROKE);
+            flake.setStrokeCap(Paint.Cap.ROUND);
+            flake.setStrokeWidth(Math.max(1.4f, s * 0.012f));
+            flake.setColor(0xB8FFFFFF);
+            for (int b = 0; b < 9; b++) {
+                double ang = rnd.nextDouble() * Math.PI * 2;
+                float rr = s * (0.32f + rnd.nextFloat() * 0.16f);
+                float x0 = (float) (s / 2.0 + Math.cos(ang) * rr * 0.52);
+                float y0 = (float) (s / 2.0 + Math.sin(ang) * rr * 0.52);
+                float x1 = (float) (s / 2.0 + Math.cos(ang) * rr);
+                float y1 = (float) (s / 2.0 + Math.sin(ang) * rr);
+                feather.moveTo(x0, y0);
+                feather.lineTo(x1, y1);
+                // 主羽两侧分叉小枝
+                int forks = 2 + rnd.nextInt(2);
+                for (int f = 0; f < forks; f++) {
+                    float ft = 0.35f + 0.25f * f;
+                    float mx = x0 + (x1 - x0) * ft;
+                    float my = y0 + (y1 - y0) * ft;
+                    double fa = ang + (rnd.nextBoolean() ? 1.1 : -1.1);
+                    float flen = rr * 0.14f * (1f - ft * 0.5f);
+                    feather.moveTo(mx, my);
+                    feather.lineTo(mx + (float) (Math.cos(fa) * flen),
+                            my + (float) (Math.sin(fa) * flen));
+                }
+            }
+            oc.save();
+            oc.clipPath(shapePath(shape, s));
+            oc.drawPath(feather, flake);
+            // ④ 冰晶粒 (小亮点)
+            Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+            dot.setColor(0xE6FFFFFF);
+            for (int d0 = 0; d0 < 14; d0++) {
+                float dx = rnd.nextFloat() * s;
+                float dy = rnd.nextFloat() * s;
+                float dr = Math.max(1f, s * (0.008f + rnd.nextFloat() * 0.014f));
+                oc.drawCircle(dx, dy, dr, dot);
+            }
+            oc.restore();
+            // ③ 霜缘: 形状内缩描厚白霜环
+            Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+            rim.setStyle(Paint.Style.STROKE);
+            rim.setStrokeWidth(s * 0.06f);
+            rim.setColor(0x99F2F8FC);
+            oc.drawPath(shapePath(shape, Math.round(s * 0.94f)), rim);
+            // ⑤ 前景字形 (提亮霜面) 置顶
+            Bitmap gl = glyphMask(sq, s, fill);
+            if (gl != null) {
+                oc.drawBitmap(gl, 0f, 0f, null);
+            }
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    /** 冷化色: 复用既有 frostCool (雾凇同款, 凝霜底共用) */
+
+    private static int clamp8(int v) {
+        return v < 0 ? 0 : (v > 255 ? 255 : v);
+    }
+
+    /** 雾凇: 冰蓝渐变底 + 霜针放射 + 六向冰枝 + 雾边 + 前景冷色置顶 */
+    private static Bitmap frostStyle(Bitmap in, int shape, int base,
+                                     Bitmap sq, int s) {
+        try {
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            int fill = (base == 0) ? FALLBACK_TINT : base;
+            int cool = frostCool(fill);
+            int lite = frostCool(lighten(fill, 0.45f));
+            Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fp.setShader(new LinearGradient(0, 0, 0, s, lite, cool,
+                    Shader.TileMode.CLAMP));
+            oc.drawPath(shapePath(shape, s), fp);
+            java.util.Random rnd = new java.util.Random(s * 29L + 7L);
+            Paint ic = new Paint(Paint.ANTI_ALIAS_FLAG);
+            ic.setStrokeWidth(Math.max(1f, s * 0.008f));
+            ic.setColor(0xB8FFFFFF);
+            float c = s / 2f;
+            for (int i = 0; i < 46; i++) {
+                double ang = rnd.nextDouble() * Math.PI * 2.0;
+                float r0 = s * (0.05f + rnd.nextFloat() * 0.07f);
+                float len = s * (0.14f + rnd.nextFloat() * 0.24f);
+                ic.setAlpha(52 + (int) (rnd.nextFloat() * 78f));
+                oc.drawLine(c + (float) (r0 * Math.cos(ang)),
+                        c + (float) (r0 * Math.sin(ang)),
+                        c + (float) ((r0 + len) * Math.cos(ang)),
+                        c + (float) ((r0 + len) * Math.sin(ang)), ic);
+            }
+            Paint br = new Paint(Paint.ANTI_ALIAS_FLAG);
+            br.setStrokeWidth(Math.max(1.5f, s * 0.014f));
+            br.setColor(0xC2FFFFFF);
+            Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+            dot.setColor(0xD9FFFFFF);
+            for (int i = 0; i < 6; i++) {
+                double ang = Math.PI * 2.0 * i / 6.0 + 0.26;
+                float r1 = s * 0.34f;
+                float x1 = c + (float) (r1 * Math.cos(ang));
+                float y1 = c + (float) (r1 * Math.sin(ang));
+                oc.drawLine(c, c, x1, y1, br);
+                float r2 = s * 0.45f;
+                float x2 = c + (float) (r2 * Math.cos(ang));
+                float y2 = c + (float) (r2 * Math.sin(ang));
+                oc.drawCircle(x2, y2, Math.max(1.2f, s * 0.014f), dot);
+            }
+            Paint mist = new Paint(Paint.ANTI_ALIAS_FLAG);
+            mist.setStyle(Paint.Style.STROKE);
+            mist.setStrokeWidth(Math.max(2f, s * 0.05f));
+            mist.setColor(0x30FFFFFF);
+            oc.drawPath(shapePath(shape, Math.round(s - mist.getStrokeWidth() * 1.5f)),
+                    mist);
+            Bitmap gl = glyphMask(sq, s, cool);
+            if (!frostGlyphSafe(gl, s)) {
+                gl = null;
+            }
+            if (gl != null) {
+                ColorMatrix cm = new ColorMatrix();
+                cm.setSaturation(0.35f);
+                float[] m = cm.getArray();
+                for (int ch = 0; ch < 3; ch++) {
+                    for (int k = 0; k < 5; k++) {
+                        m[ch * 5 + k] *= 0.72f;
+                    }
+                }
+                oc.drawBitmap(gl, 0f, 0f, paintOf(cm));
+            } else if (sq != null) {
+                try {
+                    Bitmap am = sq.extractAlpha();
+                    if (am != null) {
+                        Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+                        rim.setColor(0xE6224A5E);
+                        Matrix rm = new Matrix();
+                        float kr = 0.83f;
+                        rm.postScale(kr, kr, s / 2f, s / 2f);
+                        Bitmap rimB = Bitmap.createBitmap(s, s,
+                                Bitmap.Config.ARGB_8888);
+                        new Canvas(rimB).drawBitmap(am, rm, rim);
+                        float off = Math.max(1.5f, s * 0.014f);
+                        for (int i = 0; i < 4; i++) {
+                            float dx = (i == 0) ? off : (i == 1) ? -off : 0f;
+                            float dy = (i == 2) ? off : (i == 3) ? -off : 0f;
+                            oc.drawBitmap(rimB, dx, dy, null);
+                        }
+                    }
+                    Matrix m2 = new Matrix();
+                    m2.postScale(0.78f, 0.78f, s / 2f, s / 2f);
+                    oc.drawBitmap(sq, m2, new Paint(Paint.ANTI_ALIAS_FLAG));
+                } catch (Throwable tF) {
+                    // 保底
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    private static boolean frostGlyphSafe(Bitmap gl, int s) {
+        try {
+            if (gl == null || gl.isRecycled()) {
+                return false;
+            }
+            int n = gl.getWidth() * gl.getHeight();
+            if (n <= 0) {
+                return false;
+            }
+            int[] px = new int[n];
+            gl.getPixels(px, 0, gl.getWidth(), 0, 0, gl.getWidth(), gl.getHeight());
+            int hit = 0;
+            for (int i = 0; i < n; i++) {
+                if ((px[i] >>> 24) >= 32) {
+                    hit++;
+                    if (hit > n * 0.015f) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            return gl != null;
+        }
+    }
+
+    private static int frostCool(int color) {
+        try {
+            int r = (color >> 16) & 0xFF;
+            int g = (color >> 8) & 0xFF;
+            int b = color & 0xFF;
+            float[] hsv = new float[3];
+            android.graphics.Color.RGBToHSV(r, g, b, hsv);
+            hsv[0] = 205f;
+            hsv[1] = Math.min(1f, hsv[1] * 0.55f + 0.18f);
+            hsv[2] = Math.min(1f, hsv[2] * 0.88f + 0.10f);
+            return 0xFF000000 | android.graphics.Color.HSVToColor(hsv);
+        } catch (Throwable t) {
+            return 0xFF8FB6CE;
+        }
+    }
+
+    private static Bitmap neonStyle(Bitmap in, int shape, int base, Bitmap sq,
+                                    int s) {
+        try {
+            Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            Canvas oc = new Canvas(out);
+            Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bp.setColor(0xFF101016);
+            oc.drawPath(shapePath(shape, s), bp);
+            int neon = neonColor(base == 0 ? FALLBACK_TINT : base);
+            Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+            glow.setStyle(Paint.Style.STROKE);
+            glow.setStrokeWidth(Math.max(2f, s * 0.045f));
+            glow.setColor(neon);
+            float off = Math.max(1.5f, s * 0.022f);
+            for (int i = 0; i < 4; i++) {
+                oc.save();
+                float dx = (i == 0) ? off : (i == 1) ? -off : 0f;
+                float dy = (i == 2) ? off : (i == 3) ? -off : 0f;
+                oc.translate(dx, dy);
+                glow.setAlpha(70);
+                oc.drawPath(shapePath(shape, Math.round(s - glow.getStrokeWidth())), glow);
+                oc.restore();
+            }
+            glow.setAlpha(235);
+            oc.drawPath(shapePath(shape, Math.round(s - glow.getStrokeWidth())), glow);
+            Bitmap gl = glyphMask(sq, s, 0xFF101016);
+            if (gl != null) {
+                Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                gp.setColorFilter(new ColorMatrixColorFilter(neonMatrix(neon)));
+                for (int i = 0; i < 4; i++) {
+                    float dx = (i == 0) ? off : (i == 1) ? -off : 0f;
+                    float dy = (i == 2) ? off : (i == 3) ? -off : 0f;
+                    oc.save();
+                    oc.translate(dx, dy);
+                    gp.setAlpha(90);
+                    oc.drawBitmap(gl, 0f, 0f, gp);
+                    oc.restore();
+                }
+                gp.setAlpha(255);
+                oc.drawBitmap(gl, 0f, 0f, paintOf(satMatrix(1.7f)));
+            }
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    private static ColorMatrix neonMatrix(int neon) {
+        float r = ((neon >> 16) & 0xFF) / 255f;
+        float g = ((neon >> 8) & 0xFF) / 255f;
+        float b = (neon & 0xFF) / 255f;
+        return new ColorMatrix(new float[]{
+                r, 0f, 0f, 0f, 0f,
+                0f, g, 0f, 0f, 0f,
+                0f, 0f, b, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f});
+    }
+
+    /* ---------------- 纹路叠加 (形状内雕纹) ---------------- */
+
+    private static Bitmap overlayPattern(Bitmap in, int pattern, int shape,
+                                         int base, int s) {
+        if (pattern <= 0) {
+            return in;
+        }
+        try {
+            Bitmap out = in.copy(Bitmap.Config.ARGB_8888, true);
+            Canvas oc = new Canvas(out);
+            oc.save();
+            oc.clipPath(shapePath(shape, s));
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, s * 0.014f));
+            int pc = strokeColor(base == 0 ? FALLBACK_TINT : base);
+            p.setColor((pc & 0x00FFFFFF) | 0x50000000);
+            int n = cellsPerSide(pattern);
+            float u = s / n;
+            for (int r = 0; r < n; r++) {
+                for (int c = 0; c < n; c++) {
+                    Path pth = new Path();
+                    TextureKit.unit(pth, pattern, c * u, r * u, u);
+                    oc.drawPath(pth, p);
+                }
+            }
+            oc.restore();
+            return out;
+        } catch (Throwable t) {
+            return in;
+        }
+    }
+
+    /** 每边单元数 (按纹路疏密) */
+    public static int cellsPerSide(int pattern) {
+        switch (pattern) {
+            case 1: return 3;                       // 云雷
+            case 2: return 3;                       // 祥云
+            case 3: return 3;                       // 蟠螭
+            case 4: return 2;                       // 环带
+            case 5: return 2;                       // 蒲
+            case 6: return 2;                       // 象
+            case 7: return 4;                       // 蟠虺
+            case 8: return 2;                       // 凤鸟
+            case 9: return 2;                       // 饕殄
+            case 10: return 3;                      // 垂鳞
+            case 11: return 2;                      // 席纹
+            default: return 3;
+        }
+    }
+
+    /**
+     * 已绘制位图按形状像素级收边 (v32 公开入口): 供 不经过
+     * transformSquare 的手绘底板 (前景分支/网页地球) 兑底 —— 无论
+     * clipPath 在机型上是否生效, 恒按当前形状出图。
+     */
+    public static Bitmap trimToShape(Bitmap bmp, int shape, int gr, int gc,
+                                     int grows, int gcols) {
+        if (bmp == null) {
+            return null;
+        }
+        try {
+            return maskByPixels(bmp, shape,
+                    shapePath(shape, bmp.getWidth(), gr, gc, grows, gcols),
+                    gr, gc, grows, gcols);
+        } catch (Throwable t) {
+            return bmp;
+        }
+    }
+
+    /** 形状路径 (19 式, 归一化满幅居中) ---------------- */
+
+    public static Path shapePath(int shape, float s) {
+        return shapePath(shape, s, 0, 0, 0, 0);
+    }
+
+    /**
+     * 形状路径 (v24 重载: 拼图按应用列表行列排版自适应咬合 ——
+     * gr/gc = 格坐标, grows/gcols = 排版行列; 其余形状忽略坐标)。
+     */
+    public static Path shapePath(int shape, float s, int gr, int gc,
+                                 int grows, int gcols) {
+        Path raw = rawShapePath(shape, s, gr, gc, grows, gcols);
+        if (shape == 15) {
+            return raw;                             // 纸鸢: 菱面/尾线分别归一
+        }
+        try {
+            RectF b = new RectF();
+            raw.computeBounds(b, true);
+            float w = b.width();
+            float h = b.height();
+            if (w <= 0 || h <= 0) {
+                return raw;
+            }
+            float k = s / Math.max(w, h);
+            if (k < 0.999f || k > 1.001f || b.left != 0 || b.top != 0
+                    || b.right != s || b.bottom != s) {
+                Matrix m = new Matrix();
+                float cx = b.centerX();
+                float cy = b.centerY();
+                m.postTranslate(s / 2f - cx, s / 2f - cy);
+                m.postScale(k, k, s / 2f, s / 2f);
+                Path np = new Path();
+                raw.transform(m, np);
+                np.computeBounds(b, true);
+                float dx = (s - b.width()) / 2f - b.left;
+                float dy = (s - b.height()) / 2f - b.top;
+                Matrix m2 = new Matrix();
+                m2.postTranslate(dx, dy);
+                Path fp = new Path();
+                np.transform(m2, fp);
+                try {
+                    fp.setFillType(raw.getFillType());
+                } catch (Throwable t67) {
+                    // 旧系统无碍
+                }
+                return fp;
+            }
+            return raw;
+        } catch (Throwable t) {
+            return raw;
+        }
+    }
+
+    private static Path rawShapePath(int shape, float s, int gr, int gc,
+                                     int grows, int gcols) {
+        Path p = new Path();
+        float c = s / 2f;
+        switch (shape) {
+            case 1:                                 // 方圆
+                superellipse(p, s, 3.4f);
+                break;
+            case 2:                                 // 月门
+                arch(p, s);
+                break;
+            case 3:                                 // 枕风
+                tiltedSuperellipse(p, s, 2.5f, 0.82f, 30f);
+                break;
+            case 4:                                 // 破空
+                peak(p, s);
+                break;
+            case 5:                                 // 卷轴
+                scrollShape(p, s);
+                break;
+            case 6:                                 // 五印
+                regularPoly(p, s, 5, s * 0.16f);
+                break;
+            case 7:                                 // 宝钻
+                gem(p, s);
+                break;
+            case 8:                                 // 珑方
+                lobedSquare(p, s);
+                break;
+            case 9:                                 // 蜂巢
+                regularPoly(p, s, 6, s * 0.13f);
+                break;
+            case 10:                                // 四瓣
+                clover(p, s);
+                break;
+            case 11:                                // 千瓣
+                wave(p, s, 0.80f, 0.17f, 16, 0f);
+                break;
+            case 12:                                // 云朵
+                cloud(p, s);
+                break;
+            case 13:                                // 桃符 (180° 中心对称心形)
+                heart(p, s);
+                try {
+                    Matrix mm = new Matrix();
+                    mm.setScale(-1f, -1f, s / 2f, s / 2f);
+                    Path mq = new Path();
+                    p.transform(mm, mq);
+                    p.set(mq);
+                } catch (Throwable t68) {
+                    // 退化为原心形
+                }
+                break;
+            case 14:                                // 浮梦
+                ghost(p, s);
+                break;
+            case 15:                                // 纸鸢
+                kiteV73(p, s);
+                try {
+                    p.setFillType(Path.FillType.EVEN_ODD);
+                } catch (Throwable t72) {
+                    // 旧系统无碍
+                }
+                break;
+            case 16:                                // 折扇
+                fanV69(p, s);
+                break;
+            case 17:                                // 灯笼
+                lanternV69(p, s);
+                break;
+            case 18:                                // 瓦当 (平顶圆底瓦筒截面)
+                eaveTile(p, s);
+                break;
+            case 19:                                // 拼图 (v21; v24 按排版咬合)
+                if (grows > 0 && gcols > 0) {
+                    jigsawGrid(p, s, gr, gc, grows, gcols);
+                } else {
+                    jigsaw(p, s);
+                }
+                break;
+            default:                                // 圆月
+                p.addCircle(c, c, c, Path.Direction.CW);
+                break;
+        }
+        return p;
+    }
+
+    /** 破空: 上指圆角三角 */
+    private static void peak(Path p, float s) {
+        float[] pts = {s / 2f, s * 0.03f, s * 0.96f, s * 0.94f, s * 0.04f, s * 0.94f};
+        roundedPoly(p, pts, s * 0.10f);
+    }
+
+    /**
+     * 瓦当内部纹线 (v21 按手绘 1:1 重绘): 三个正圆同心;
+     * 圆一~圆二之间四条分割线 (0°/90°/180°/270°), 圆二~圆三之间四条
+     * 分割线旋转 45° —— 两圈线错位, 如砌砖铺法; 圆三以内不画任何线
+     * (无 ×, 线不穿透第三圈)。
+     */
+    private static void drawEaveInner(Bitmap out, int base, int s) {
+        try {
+            Canvas c = new Canvas(out);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1.4f, s * 0.016f));
+            int ink = Palette.luminance(base) > 0.55f ? 0x70304050 : 0x9CFFFFFF;
+            p.setColor(ink);
+            float cx = s / 2f;
+            float cy = s / 2f;
+            float r1 = s * 0.455f;      // 圆一 (外, 贴瓦当边缘)
+            float r2 = s * 0.300f;      // 圆二 (中)
+            float r3 = s * 0.140f;      // 圈三 (内)
+            c.drawCircle(cx, cy, r1, p);
+            c.drawCircle(cx, cy, r2, p);
+            c.drawCircle(cx, cy, r3, p);
+            float g = s * 0.008f;      // 线段与圆环之间留一丝呼吸
+            // 外圈 ~ 中圈: 四条线段 (0/90/180/270), 只画在两环带之间
+            for (int k = 0; k < 4; k++) {
+                double a = Math.toRadians(k * 90);
+                c.drawLine(cx + (float) Math.cos(a) * (r2 + g),
+                        cy + (float) Math.sin(a) * (r2 + g),
+                        cx + (float) Math.cos(a) * (r1 - g),
+                        cy + (float) Math.sin(a) * (r1 - g), p);
+            }
+            // 中圈 ~ 内圈: 四条线段旋转 45°, 与外圈线段错开 (砌砖式)
+            for (int k = 0; k < 4; k++) {
+                double a = Math.toRadians(k * 90 + 45);
+                c.drawLine(cx + (float) Math.cos(a) * (r3 + g),
+                        cy + (float) Math.sin(a) * (r3 + g),
+                        cx + (float) Math.cos(a) * (r2 - g),
+                        cy + (float) Math.sin(a) * (r2 - g), p);
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
+    }
+
+    /** 瓦当 (v21): 正圆端面 —— 顶部瓦唇/平顶弦全部移除, 外圈与内部
+     *  三圆同为正圆 (与手绘图一致: 圆瓦当 + 三环砖缝分割线)。 */
+    private static void eaveTile(Path p, float s) {
+        float r = s * 0.46f;
+        float cx = s / 2f;
+        float cy = s / 2f;
+        p.addCircle(cx, cy, r, Path.Direction.CW);
+    }
+
+    /**
+     * 拼图 (v33 行内链式): 突凹只在行内 (左右缘) 动态调整, 上下缘恒平直
+     * (不再按列奇偶上下咬合); 同一行内按列位链式分配 ——
+     *   首格 = 左缘平直 + 右缘凸;
+     *   中段格 = 左缘凹 + 右缘凸;
+     *   倒数第二格 = 左右双凹;
+     *   末格 = 左缘凸 + 右缘平直。
+     * 4 列即: 图一凸右 / 图二凹左凸右 / 图三左右凹 / 图四凸左, 相邻两块
+     * 公共边恒一凸一凹; 每行独立成链 (行行同构, 不再随行奇偶镜像),
+     * 行与行上下平直堆叠。gcols<=1 (单块) 全平直圆角方。
+     */
+    private static void jigsawGrid(Path p, float s, int gr, int gc,
+                                   int grows, int gcols) {
+        try {
+            float inset = s * 0.165f;
+            float r = s * 0.055f;
+            float tab = s * 0.105f;
+            int last = gcols - 1;
+            // v33 行内链式: 左右缘按列位定凸凹 (凸侧内缩承钮, 凹侧满幅咬槽),
+            // 上下缘恒平直 (无钮无槽)
+            boolean knobL = last > 0 && gc == last;      // 末格: 凸左
+            boolean knobR = last > 0 && gc < last - 1;   // 首格/中段: 凸右
+            float l = knobL ? inset : 0f;
+            float rt = knobR ? inset : 0f;
+            Path body = new Path();
+            body.addRoundRect(new RectF(l, 0f, s - rt, s), r, r,
+                    Path.Direction.CW);
+            // 左缘: 首格平直 (外缘), 末格凸 (钮), 其余凹 (槽)
+            if (knobL) {
+                Path k = new Path();
+                k.addCircle(l, s / 2f, tab, Path.Direction.CW);
+                body.op(k, Path.Op.UNION);
+            } else if (last > 0 && gc > 0) {
+                Path k = new Path();
+                k.addCircle(0f, s / 2f, tab, Path.Direction.CW);
+                body.op(k, Path.Op.DIFFERENCE);
+            }
+            // 右缘: 末格平直 (外缘), 次末格凹 (槽), 其余凸 (钮)
+            if (knobR) {
+                Path k = new Path();
+                k.addCircle(s - rt, s / 2f, tab, Path.Direction.CW);
+                body.op(k, Path.Op.UNION);
+            } else if (last > 0 && gc < last) {
+                Path k = new Path();
+                k.addCircle(s, s / 2f, tab, Path.Direction.CW);
+                body.op(k, Path.Op.DIFFERENCE);
+            }
+            p.set(body);
+        } catch (Throwable t) {
+            jigsaw(p, s);
+        }
+    }
+
+    /**
+     * 拼图 (v22 按图示重做): 四边突块/凹槽互相穿插 —— 顶部与底部外突,
+     * 左右两侧内凹, 圆角方体, 与拼图整体嵌合的观感一致。
+     */
+    private static void jigsaw(Path p, float s) {
+        try {
+            float c = s / 2f;
+            float half = s * 0.335f;
+            float r = s * 0.055f;
+            float tab = s * 0.105f;
+            RectF b = new RectF(c - half, c - half, c + half, c + half);
+            Path body = new Path();
+            body.addRoundRect(b, r, r, Path.Direction.CW);
+            // 顶部外突
+            Path t = new Path();
+            t.addCircle(c, b.top, tab, Path.Direction.CW);
+            body.op(t, Path.Op.UNION);
+            // 底部外突
+            Path bt = new Path();
+            bt.addCircle(c, b.bottom, tab, Path.Direction.CW);
+            body.op(bt, Path.Op.UNION);
+            // 左右内凹
+            Path nl = new Path();
+            nl.addCircle(b.left, c, tab, Path.Direction.CW);
+            body.op(nl, Path.Op.DIFFERENCE);
+            Path nr = new Path();
+            nr.addCircle(b.right, c, tab, Path.Direction.CW);
+            body.op(nr, Path.Op.DIFFERENCE);
+            p.set(body);
+        } catch (Throwable t) {
+            // 旧系统无 Path.op: 退化为圆角方
+            float c = s / 2f;
+            float half = s * 0.40f;
+            p.addRoundRect(new RectF(c - half, c - half, c + half, c + half),
+                    s * 0.09f, s * 0.09f, Path.Direction.CW);
+        }
+    }
+
+    /** 纸鸢: 菱面 (单独归一) + Z 字尾线 (以起笔为轴缩小, Chaikin 圆化) */
+    private static void kiteV73(Path p, float s) {
+        float[][] face = {
+                {-0.05f, -0.46f}, {0.42f, 0.02f}, {0.05f, 0.46f}, {-0.42f, -0.02f}
+        };
+        float[][] tail = {
+                {-0.12f, 0.02f}, {0.26f, 0.10f}, {0.34f, 0.38f},
+                {0.50f, 0.58f}, {0.70f, 0.78f}
+        };
+        float faceR = 0f;
+        for (int i = 0; i < face.length; i++) {
+            faceR = Math.max(faceR, (float) Math.sqrt(
+                    face[i][0] * face[i][0] + face[i][1] * face[i][1]));
+        }
+        float kF = (faceR > 1e-4f) ? 0.97f / faceR : 1f;
+        float ax = tail[0][0];
+        float ay = tail[0][1];
+        float tailR = 0f;
+        for (int i = 0; i < tail.length; i++) {
+            float dx = tail[i][0] - ax;
+            float dy = tail[i][1] - ay;
+            tailR = Math.max(tailR, (float) Math.sqrt(dx * dx + dy * dy));
+        }
+        float kT = (tailR > 1e-4f) ? 1.15f / tailR : 1f;
+        float c = s / 2f;
+        float[] fp = new float[8];
+        for (int i = 0; i < 4; i++) {
+            fp[i * 2] = c + face[i][0] * kF * c;
+            fp[i * 2 + 1] = c + face[i][1] * kF * c;
+        }
+        roundedPoly(p, fp, s * 0.045f);
+        float sx = c + ax * kF * c;
+        float sy = c + ay * kF * c;
+        float[] tm = new float[tail.length * 2];
+        for (int i = 0; i < tail.length; i++) {
+            tm[i * 2] = sx + (tail[i][0] - ax) * kT * c;
+            tm[i * 2 + 1] = sy + (tail[i][1] - ay) * kT * c;
+        }
+        tm = chaikin(tm, 2);
+        ribbon(p, tm, s * 0.024f * kT);
+    }
+
+    private static float[] chaikin(float[] src, int iter) {
+        float[] cur = src;
+        for (int k = 0; k < iter; k++) {
+            int n = cur.length / 2;
+            if (n < 3) {
+                break;
+            }
+            float[] out = new float[(n - 1) * 4 + 4];
+            int o = 0;
+            out[o++] = cur[0];
+            out[o++] = cur[1];
+            for (int i = 0; i < n - 1; i++) {
+                float x0 = cur[i * 2];
+                float y0 = cur[i * 2 + 1];
+                float x1 = cur[(i + 1) * 2];
+                float y1 = cur[(i + 1) * 2 + 1];
+                out[o++] = 0.75f * x0 + 0.25f * x1;
+                out[o++] = 0.75f * y0 + 0.25f * y1;
+                out[o++] = 0.25f * x0 + 0.75f * x1;
+                out[o++] = 0.25f * y0 + 0.75f * y1;
+            }
+            out[o++] = cur[(n - 1) * 2];
+            out[o++] = cur[(n - 1) * 2 + 1];
+            cur = out;
+        }
+        return cur;
+    }
+
+    /** 波浪带 (沿折线中线等宽带) */
+    private static void ribbon(Path p, float[] mid, float halfW) {
+        int n = mid.length / 2;
+        if (n < 2) {
+            return;
+        }
+        float[] left = new float[n * 2];
+        float[] right = new float[n * 2];
+        for (int i = 0; i < n; i++) {
+            float dx;
+            float dy;
+            if (i == 0) {
+                dx = mid[2] - mid[0];
+                dy = mid[3] - mid[1];
+            } else if (i == n - 1) {
+                dx = mid[i * 2] - mid[(i - 1) * 2];
+                dy = mid[i * 2 + 1] - mid[(i - 1) * 2 + 1];
+            } else {
+                dx = mid[(i + 1) * 2] - mid[(i - 1) * 2];
+                dy = mid[(i + 1) * 2 + 1] - mid[(i - 1) * 2 + 1];
+            }
+            float len = (float) Math.sqrt(dx * dx + dy * dy);
+            if (len < 1e-4f) {
+                len = 1f;
+            }
+            float nx = -dy / len;
+            float ny = dx / len;
+            left[i * 2] = mid[i * 2] + nx * halfW;
+            left[i * 2 + 1] = mid[i * 2 + 1] + ny * halfW;
+            right[i * 2] = mid[i * 2] - nx * halfW;
+            right[i * 2 + 1] = mid[i * 2 + 1] - ny * halfW;
+        }
+        p.moveTo(left[0], left[1]);
+        for (int i = 1; i < n; i++) {
+            p.lineTo(left[i * 2], left[i * 2 + 1]);
+        }
+        for (int i = n - 1; i >= 0; i--) {
+            p.lineTo(right[i * 2], right[i * 2 + 1]);
+        }
+        p.close();
+    }
+
+    /** 折扇: 180° 环面 + 扇骨细缝 (EVEN_ODD 挖空) + 扇钉 */
+    private static void fanV69(Path p, float s) {
+        p.setFillType(Path.FillType.EVEN_ODD);
+        float cx = s / 2f;
+        float cy = s * 0.86f;
+        float rOut = s * 0.80f;
+        float rIn = s * 0.17f;
+        RectF orbOut = new RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut);
+        RectF orbIn = new RectF(cx - rIn, cy - rIn, cx + rIn, cy + rIn);
+        p.moveTo(cx - rOut, cy);
+        p.arcTo(orbOut, 180f, 180f, false);
+        p.lineTo(cx + rIn, cy);
+        p.arcTo(orbIn, 0f, -180f, false);
+        p.close();
+        int bones = 8;
+        for (int i = 1; i <= bones; i++) {
+            double a = Math.PI + Math.PI * i / (bones + 1);
+            float half = 0.011f;
+            float a0 = (float) (a - half);
+            float a1 = (float) (a + half);
+            p.moveTo((float) (cx + rIn * Math.cos(a0)),
+                    (float) (cy + rIn * Math.sin(a0)));
+            p.lineTo((float) (cx + rOut * Math.cos(a0)),
+                    (float) (cy + rOut * Math.sin(a0)));
+            p.lineTo((float) (cx + rOut * Math.cos(a1)),
+                    (float) (cy + rOut * Math.sin(a1)));
+            p.lineTo((float) (cx + rIn * Math.cos(a1)),
+                    (float) (cy + rIn * Math.sin(a1)));
+            p.close();
+        }
+        p.addCircle(cx, cy, s * 0.040f, Path.Direction.CW);
+    }
+
+    /** 卷轴: 左右卷轴辊 + 中段圆角卷身 */
+    private static void scrollShape(Path p, float s) {
+        float rollerW = s * 0.17f;
+        p.addRoundRect(new RectF(s * 0.11f, s * 0.17f, s * 0.89f, s * 0.83f),
+                s * 0.06f, s * 0.06f, Path.Direction.CW);
+        p.addRoundRect(new RectF(0, 0, rollerW, s), rollerW / 2f, rollerW / 2f,
+                Path.Direction.CW);
+        p.addRoundRect(new RectF(s - rollerW, 0, s, s), rollerW / 2f, rollerW / 2f,
+                Path.Direction.CW);
+    }
+
+    /** 云朵: 基座椭圆 + 三团隆起 (union 合并为单一外轮廓, 描边仅画外形) */
+    private static void cloud(Path p, float s) {
+        Path q = new Path();
+        q.addOval(new RectF(s * 0.14f, s * 0.50f, s * 0.86f, s * 0.86f),
+                Path.Direction.CW);
+        Path acc = new Path();
+        Path b = new Path();
+        b.addCircle(s * 0.36f, s * 0.48f, s * 0.19f, Path.Direction.CW);
+        acc.op(q, b, Path.Op.UNION);
+        b.reset();
+        b.addCircle(s * 0.58f, s * 0.42f, s * 0.23f, Path.Direction.CW);
+        Path acc2 = new Path();
+        acc2.op(acc, b, Path.Op.UNION);
+        b.reset();
+        b.addCircle(s * 0.77f, s * 0.54f, s * 0.16f, Path.Direction.CW);
+        Path acc3 = new Path();
+        acc3.op(acc2, b, Path.Op.UNION);
+        p.set(acc3);
+    }
+
+    private static void wave(Path p, float s, float base, float amp, int k,
+                             float phase) {
+        float c = s / 2f;
+        int steps = 240;
+        for (int i = 0; i <= steps; i++) {
+            double t = Math.PI * 2.0 * i / steps;
+            double r = c * (base + amp * Math.cos(k * t + phase));
+            float x = c + (float) (r * Math.cos(t));
+            float y = c + (float) (r * Math.sin(t));
+            if (i == 0) {
+                p.moveTo(x, y);
+            } else {
+                p.lineTo(x, y);
+            }
+        }
+        p.close();
+    }
+
+    private static void lobedSquare(Path p, float s) {
+        float c = s / 2f;
+        int steps = 200;
+        for (int i = 0; i <= steps; i++) {
+            double t = Math.PI * 2.0 * i / steps;
+            double r = c * (0.935 + 0.08 * Math.cos(4 * t)
+                    - 0.015 * Math.cos(8 * t));
+            float x = c + (float) (r * Math.cos(t));
+            float y = c + (float) (r * Math.sin(t));
+            if (i == 0) {
+                p.moveTo(x, y);
+            } else {
+                p.lineTo(x, y);
+            }
+        }
+        p.close();
+    }
+
+    private static void tiltedSuperellipse(Path p, float s, float n, float shrink,
+                                           float deg) {
+        try {
+            float w = s * shrink;
+            Path q = new Path();
+            superellipse(q, w, n);
+            Matrix m = new Matrix();
+            m.postTranslate((s - w) / 2f, (s - w) / 2f);
+            m.postRotate(deg, s / 2f, s / 2f);
+            q.transform(m);
+            p.set(q);
+        } catch (Throwable t) {
+            superellipse(p, s, n);
+        }
+    }
+
+    private static void superellipse(Path p, float s, float n) {
+        float c = s / 2f;
+        float e = 2f / n;
+        for (int i = 0; i <= 72; i++) {
+            double t = Math.PI * 2.0 * i / 72.0;
+            double ct = Math.cos(t);
+            double st = Math.sin(t);
+            float x = c + c * (float) (Math.signum(ct) * Math.pow(Math.abs(ct), e));
+            float y = c + c * (float) (Math.signum(st) * Math.pow(Math.abs(st), e));
+            if (i == 0) {
+                p.moveTo(x, y);
+            } else {
+                p.lineTo(x, y);
+            }
+        }
+        p.close();
+    }
+
+    private static void arch(Path p, float s) {
+        float w = s * 0.84f;
+        float x0 = (s - w) / 2f;
+        float x1 = x0 + w;
+        float rBottom = s * 0.10f;
+        p.moveTo(x0, s);
+        p.lineTo(x0, s / 2f);
+        p.quadTo(x0, 0, s / 2f, 0);
+        p.quadTo(x1, 0, x1, s / 2f);
+        p.lineTo(x1, s - rBottom);
+        p.quadTo(x1, s, x1 - rBottom, s);
+        p.lineTo(x0 + rBottom, s);
+        p.quadTo(x0, s, x0, s - rBottom);
+        p.close();
+    }
+
+    private static void regularPoly(Path p, float s, int n, float r) {
+        float c = s / 2f;
+        float rr = s * 0.50f;
+        float[] pts = new float[n * 2];
+        double a0 = -Math.PI / 2.0;
+        for (int i = 0; i < n; i++) {
+            double a = a0 + Math.PI * 2.0 * i / n;
+            pts[i * 2] = c + rr * (float) Math.cos(a);
+            pts[i * 2 + 1] = c + rr * (float) Math.sin(a);
+        }
+        roundedPoly(p, pts, r);
+    }
+
+    private static void clover(Path p, float s) {
+        float c = s / 2f;
+        float r = s * 0.27f;
+        float d = s * 0.25f;
+        Path acc = new Path();
+        Path b = new Path();
+        b.addCircle(c - d, c - d, r, Path.Direction.CW);
+        Path q = new Path();
+        q.addCircle(c + d, c - d, r, Path.Direction.CW);
+        acc.op(b, q, Path.Op.UNION);
+        b.reset();
+        b.addCircle(c - d, c + d, r, Path.Direction.CW);
+        Path acc2 = new Path();
+        acc2.op(acc, b, Path.Op.UNION);
+        b.reset();
+        b.addCircle(c + d, c + d, r, Path.Direction.CW);
+        Path acc3 = new Path();
+        acc3.op(acc2, b, Path.Op.UNION);
+        b.reset();
+        float k = s * 0.18f;
+        b.addRoundRect(new RectF(c - k, c - k, c + k, c + k), s * 0.08f,
+                s * 0.08f, Path.Direction.CW);
+        Path acc4 = new Path();
+        acc4.op(acc3, b, Path.Op.UNION);
+        p.set(acc4);
+    }
+
+    private static void ghost(Path p, float s) {
+        float w = s * 0.80f;
+        float x0 = (s - w) / 2f;
+        float x1 = x0 + w;
+        float body = s * 0.78f;
+        p.moveTo(x0, body);
+        p.lineTo(x0, s * 0.34f);
+        p.quadTo(x0, 0, s / 2f, 0);
+        p.quadTo(x1, 0, x1, s * 0.34f);
+        p.lineTo(x1, body);
+        float seg = w / 3f;
+        p.quadTo(x1 - seg * 0.5f, s, x1 - seg, body);
+        p.quadTo(x1 - seg * 1.5f, s, x0 + seg, body);
+        p.quadTo(x0 + seg * 0.5f, s, x0, body);
+        p.close();
+    }
+
+    /** 灯笼: 挂环 + 上盖 + 横壶灯体 (挖两道竖框缝) + 下盖 + 流苏束 */
+    private static void lanternV69(Path p, float s) {
+        p.setFillType(Path.FillType.EVEN_ODD);
+        p.addCircle(s * 0.5f, s * 0.042f, s * 0.036f, Path.Direction.CW);
+        p.addRoundRect(new RectF(s * 0.35f, s * 0.075f, s * 0.65f, s * 0.165f),
+                s * 0.03f, s * 0.03f, Path.Direction.CW);
+        p.addOval(new RectF(s * 0.10f, s * 0.175f, s * 0.90f, s * 0.775f),
+                Path.Direction.CW);
+        p.addRoundRect(new RectF(s * 0.335f, s * 0.175f, s * 0.365f, s * 0.775f),
+                s * 0.012f, s * 0.012f, Path.Direction.CW);
+        p.addRoundRect(new RectF(s * 0.635f, s * 0.175f, s * 0.665f, s * 0.775f),
+                s * 0.012f, s * 0.012f, Path.Direction.CW);
+        p.addRoundRect(new RectF(s * 0.36f, s * 0.775f, s * 0.64f, s * 0.86f),
+                s * 0.03f, s * 0.03f, Path.Direction.CW);
+        p.addRoundRect(new RectF(s * 0.465f, s * 0.86f, s * 0.535f, s * 1.0f),
+                s * 0.02f, s * 0.02f, Path.Direction.CW);
+        p.addRoundRect(new RectF(s * 0.415f, s * 0.86f, s * 0.45f, s * 0.945f),
+                s * 0.012f, s * 0.012f, Path.Direction.CW);
+        p.addRoundRect(new RectF(s * 0.55f, s * 0.86f, s * 0.585f, s * 0.945f),
+                s * 0.012f, s * 0.012f, Path.Direction.CW);
+    }
+
+    private static void heart(Path p, float s) {
+        float w = s * 0.92f;
+        float x0 = (s - w) / 2f;
+        float x1 = x0 + w;
+        p.moveTo(s / 2f, s * 0.88f);
+        p.cubicTo(x0, s * 0.58f, x0, s * 0.18f, s * 0.34f, s * 0.18f);
+        p.cubicTo(s * 0.42f, s * 0.18f, s / 2f, s * 0.26f, s / 2f, s * 0.34f);
+        p.cubicTo(s / 2f, s * 0.26f, s * 0.58f, s * 0.18f, s * 0.66f, s * 0.18f);
+        p.cubicTo(x1, s * 0.18f, x1, s * 0.58f, s / 2f, s * 0.88f);
+        p.close();
+    }
+
+    private static void gem(Path p, float s) {
+        float c = s / 2f;
+        float k = s * 0.355f;
+        Path r4 = new Path();
+        r4.addRoundRect(new RectF(-k, -k, k, k), s * 0.10f, s * 0.10f,
+                Path.Direction.CW);
+        Matrix m = new Matrix();
+        m.setRotate(45f, 0f, 0f);
+        r4.transform(m);
+        Matrix t = new Matrix();
+        t.setTranslate(c, c);
+        r4.transform(t);
+        p.set(r4);
+    }
+
+    private static void roundedPoly(Path p, float[] pts, float r) {
+        int n = pts.length / 2;
+        for (int i = 0; i < n; i++) {
+            int pi = ((i - 1 + n) % n) * 2;
+            int ni = ((i + 1) % n) * 2;
+            float cx = pts[i * 2];
+            float cy = pts[i * 2 + 1];
+            float dx1 = pts[pi] - cx;
+            float dy1 = pts[pi + 1] - cy;
+            float dx2 = pts[ni] - cx;
+            float dy2 = pts[ni + 1] - cy;
+            float d1 = (float) Math.sqrt(dx1 * dx1 + dy1 * dy1);
+            float d2 = (float) Math.sqrt(dx2 * dx2 + dy2 * dy2);
+            if (d1 < 1e-3f || d2 < 1e-3f) {
+                continue;
+            }
+            float r1 = Math.min(r, d1 / 2f);
+            float r2 = Math.min(r, d2 / 2f);
+            float x1 = cx + dx1 / d1 * r1;
+            float y1 = cy + dy1 / d1 * r1;
+            float x2 = cx + dx2 / d2 * r2;
+            float y2 = cy + dy2 / d2 * r2;
+            if (i == 0) {
+                p.moveTo(x1, y1);
+            } else {
+                p.lineTo(x1, y1);
+            }
+            p.quadTo(cx, cy, x2, y2);
+        }
+        p.close();
+    }
+
+    /** 剪影外轮廓 (Region 解析: 多子路径形状描边无内部接缝) */
+    public static Path silhouettePath(int shape, float s) {
+        Path p = shapePath(shape, s);
+        try {
+            android.graphics.Region rg = new android.graphics.Region();
+            android.graphics.RectF fr = new android.graphics.RectF(-s, -s,
+                    2 * s, 2 * s);
+            if (rg.setPath(p, new android.graphics.Region(
+                    (int) fr.left, (int) fr.top, (int) fr.right,
+                    (int) fr.bottom))) {
+                Path u = new Path();
+                rg.getBoundaryPath(u);
+                return u;
+            }
+        } catch (Throwable t) {
+            // 回落原路径
+        }
+        return p;
+    }
+
+    /* ---------------- 颜色助手 ---------------- */
+
+    private static float coverageOf(Bitmap bmp, int color) {
+        try {
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            int[] px = new int[w * h];
+            bmp.getPixels(px, 0, w, 0, 0, w, h);
+            int opaque = 0;
+            int hit = 0;
+            for (int i = 0; i < px.length; i++) {
+                int c = px[i];
+                if ((c >>> 24) < 200) {
+                    continue;
+                }
+                opaque++;
+                if (dist2(c, color) <= MAX_DIST2) {
+                    hit++;
+                }
+            }
+            return opaque == 0 ? 0f : hit / (float) opaque;
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
+    private static int dist2(int c, int ref) {
+        int dr = ((c >> 16) & 0xFF) - ((ref >> 16) & 0xFF);
+        int dg = ((c >> 8) & 0xFF) - ((ref >> 8) & 0xFF);
+        int db = (c & 0xFF) - (ref & 0xFF);
+        return dr * dr + dg * dg + db * db;
+    }
+
+    private static int strokeColor(int base) {
+        if (base == 0) {
+            return 0xFFFFFFFF;
+        }
+        try {
+            return Palette.fgOn(base);
+        } catch (Throwable t) {
+            return 0xFFFFFFFF;
+        }
+    }
+
+    private static int neonColor(int base) {
+        try {
+            float[] hsv = new float[3];
+            android.graphics.Color.colorToHSV(base, hsv);
+            hsv[1] = Math.min(1f, hsv[1] * 1.4f + 0.25f);
+            hsv[2] = 1f;
+            return android.graphics.Color.HSVToColor(255, hsv);
+        } catch (Throwable t) {
+            return 0xFF56F0D8;
+        }
+    }
+
+    private static Paint paintOf(ColorMatrix cm) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColorFilter(new ColorMatrixColorFilter(cm));
+        return p;
+    }
+
+    private static ColorMatrix satMatrix(float sat) {
+        ColorMatrix cm = new ColorMatrix();
+        cm.setSaturation(sat);
+        return cm;
+    }
+
+    private static int lighten(int c, float k) {
+        int r = (c >> 16) & 0xFF;
+        int g = (c >> 8) & 0xFF;
+        int b = c & 0xFF;
+        r = Math.round(r + (255 - r) * k);
+        g = Math.round(g + (255 - g) * k);
+        b = Math.round(b + (255 - b) * k);
+        return 0xFF000000 | (Math.min(255, r) << 16) | (Math.min(255, g) << 8)
+                | Math.min(255, b);
+    }
+
+    private static int darken(int c, float k) {
+        int r = (c >> 16) & 0xFF;
+        int g = (c >> 8) & 0xFF;
+        int b = c & 0xFF;
+        r = Math.max(0, Math.round(r * (1f - k)));
+        g = Math.max(0, Math.round(g * (1f - k)));
+        b = Math.max(0, Math.round(b * (1f - k)));
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+}
