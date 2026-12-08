@@ -1,14 +1,11 @@
-<img width="1080" height="909" alt="60581" src="https://github.com/user-attachments/assets/cd05da61-09c5-4565-a3b0-687992b02e66" />
-<img width="806" height="1104" alt="60582" src="https://github.com/user-attachments/assets/8d619e9e-d341-474b-98b1-a66bb556ef95" />
-<img width="989" height="1146" alt="60583" src="https://github.com/user-attachments/assets/b8099164-fed9-4e34-9575-c90a97874ed5" />
-
-
 # 舷窗 (XianChuang)
 
 Android 轻量悬浮面板应用 —— 以「助手应用 / 快捷设置磁贴 / 桌面图标 / 文本选择菜单」
 四种入口拉起一块自绘面板, 集应用分页排版、图标形状/风格/纹路自绘、轮盘引擎、
 网页快捷方式、主题属 (色域/底色/底图/分野) 等能力。
-
+<img width="1080" height="909" alt="60581" src="https://github.com/user-attachments/assets/cd05da61-09c5-4565-a3b0-687992b02e66" />
+<img width="806" height="1104" alt="60582" src="https://github.com/user-attachments/assets/8d619e9e-d341-474b-98b1-a66bb556ef95" />
+<img width="989" height="1146" alt="60583" src="https://github.com/user-attachments/assets/b8099164-fed9-4e34-9575-c90a97874ed5" />
 - 包名: `com.xianchuang`
 - 当前版本: **v66** (versionCode 66, versionName "v66")
 - 技术形态: 纯 Java 单包, 零第三方依赖 (无 androidx / 无 Gradle 插件 /
