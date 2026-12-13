@@ -120,5 +120,4 @@ bash build_xianchuang_v95.sh
 ---
 
 ## 📄 许可
-
-私人项目，未附开源许可证。源码随版本压缩包提供，仅供本人设备使用与存档。
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
