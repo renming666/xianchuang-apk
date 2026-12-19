@@ -25,14 +25,23 @@ import android.widget.Toast;
 /**
  * 分页栏 (舷窗 v12, 两种排版同构):
  * - 底部面板 (顶栏) = 横排: 比例-分 = 分页栏高度 (22..42dp, v12 语义, 不再拉伸宽度);
- *   页签多到满宽也放不下 "+" 时, "+" 单独放置在右上层
- *   (页签行横向可滚); 页签可缩宽 (最小 26dp) 以尽量全部可见;
- * - 侧栏窄条 = 纵排: 顶部 "+", 各页胶囊签竖排;
+ *   页签按面板横向区域权重均分, 全部可见;
+ * - 侧栏窄条 = 纵排: 各页胶囊签竖排;
  * - 当前页 = 同色胶囊加粗白字 + 底部滑动指针 (无白框);
- * - 切换分页 = 指针 280ms 滑动 + 点击处水花环 + 本页古筝音效;
+ * - 切换分页 = 指针 280ms 滑动 + 点击处水花环 + 本页三分损益音效 (t1..t9);
  * - 长按后拖动 = 换序 (v31: 页编辑弹窗已迁至设定面板 主题属分页栏);
- * - 编辑态 (设定面板开) = "+" 位改扳手符号; 单击 = 切页 (不再弹窗);
+ * - 编辑态 (设定面板开) = 单击 = 切页 (不再弹窗);
  * - 再点当前页签 = 展开/收拢 (侧栏窄条 <-> 完整面板)。
+ * v109: 取消 "+" 显示 (列首/列尾/行尾/外层动作层/编辑态扳手 全部撤除,
+ *   两窗口入口改由分页栏划动手势承担):
+ *   - 纵排 (面板侧栏): 上划 = 打开设定面板 / 下划 = 打开添加应用窗口;
+ *   - 横排 (面板底部): 左划 = 打开设定面板 / 右划 = 打开添加应用窗口;
+ *   划动时手指划过的胶囊逐枚做液态果冻摆动 (挤压-回弹阻尼振荡),
+ *   并随划过逐枚起 古代管弦—箜篌音效 (Sfx.orch, o1..o9, v110 重制)。
+ * v110: 点击音效回退三分损益 —— v109 划动反馈判定过宽 (沿栏漂移 >10dp
+ *   即起果冻+音效, 点击音被顶掉), 收紧为 沿栏主导且划程 >=16dp 才激活
+ *   划动反馈; 轻漂点击 (<16dp 或横向漂移) 一律按点击处理, 三分损益
+ *   点击音 (Sfx.page, t1..t9) + 水花 + 切页 全量恢复。
  */
 public final class PageStrip extends FrameLayout {
 
@@ -68,32 +77,8 @@ public final class PageStrip extends FrameLayout {
     /** true = 侧栏窄条纵排; false = 底部面板顶栏横排 */
     private boolean vertical = true;
     private boolean editMode;
-    /** 侧栏折叠态 (窄条): 隐藏 "+", 单击任意页签 = 展开到该页 */
+    /** 侧栏折叠态 (窄条): 单击任意页签 = 展开到该页 */
     private boolean collapsed;
-    /** 是否显示 "+" 位 (侧栏折叠态隐藏) */
-    private boolean showPlus = true;
-    /** v93: 纵排页签列尾追加 "+" (横屏底部模式 = 侧栏排版 2x4) ——
-     *  加号跟分页栏放一列 (列底端, 页签之后); 横排无影响 */
-    private boolean plusAtEnd;
-    /** v95: 列首加号 —— 加号改放页签列上部 (页1 之前); 与 plusAtEnd
-     *  互斥 (同时为真以列首优先) */
-    private boolean plusAtTop;
-
-    /** v93: 列尾加号开关 (变化即重建) */
-    public void setPlusAtEnd(boolean s) {
-        if (plusAtEnd != s) {
-            plusAtEnd = s;
-            rebuild();
-        }
-    }
-
-    /** v95: 列首加号开关 (变化即重建) —— 横屏底部模式 "+" 位居分页栏上部 */
-    public void setPlusAtTop(boolean s) {
-        if (plusAtTop != s) {
-            plusAtTop = s;
-            rebuild();
-        }
-    }
 
     /** 排版方向 (纵排 = 侧栏窄条 / 横排 = 底部顶栏); 变化即重建 */
     public void setVertical(boolean v) {
@@ -103,7 +88,7 @@ public final class PageStrip extends FrameLayout {
         }
     }
 
-    /** 编辑态: "+" 位改扳手符号 */
+    /** 编辑态: 分页栏单击 = 切页 (v109 "+"/扳手位已撤, 两窗口入口 = 划动手势) */
     public void setEditMode(boolean e) {
         if (editMode != e) {
             editMode = e;
@@ -111,7 +96,7 @@ public final class PageStrip extends FrameLayout {
         }
     }
 
-    /** 侧栏折叠态标记 (窄条): 影响单击行为与 "+" 显示 */
+    /** 侧栏折叠态标记 (窄条): 影响单击行为 */
     public void setCollapsed(boolean c) {
         if (collapsed != c) {
             collapsed = c;
@@ -119,11 +104,17 @@ public final class PageStrip extends FrameLayout {
         }
     }
 
-    /** "+" 位显示开关 (侧栏折叠态不显示, 展开列表才显示) */
-    public void setShowPlus(boolean s) {
-        if (showPlus != s) {
-            showPlus = s;
-            rebuild();
+    /** 拖动换序状态
+     *  v106: indHidden = 拖拽期间隐藏当前页指示 (侧栏抹痕云团+细蓝环 /
+     *  底部指针杆) —— 拖拽时页签逐枚让位, 指示仍钉在原槽位不仅无意义,
+     *  还被用户视为 "当前页线框" 干扰; 松手/取消即恢复 */
+    private boolean indHidden;
+
+    /** v106: 拖拽分页栏时隐藏/恢复当前页指示 (拖动开始置 true, 松手复位) */
+    public void setIndicatorHidden(boolean h) {
+        if (indHidden != h) {
+            indHidden = h;
+            indicator.setHidden(h);
         }
     }
 
@@ -151,6 +142,8 @@ public final class PageStrip extends FrameLayout {
                 longPending = false;
                 // 编辑态长按 = 进入拖动 (可换序); 页编辑改由 "笔" 符号触发
                 dragging = true;
+                // v106: 拖拽开始隐藏当前页指示 (线框不随拖拽跟手, 隐藏)
+                setIndicatorHidden(true);
                 try {
                     Vibrator vb = (Vibrator) ctx.getSystemService(
                             Context.VIBRATOR_SERVICE);
@@ -254,8 +247,16 @@ public final class PageStrip extends FrameLayout {
         }
     }
 
-    /** 重建分页栏 (纵排: "+" 在顶; 横排: 比例-分 = 分页栏宽度) */
+    /** 重建分页栏 (纵排/横排均只剩页签本身; v109 符号已全部撤出) */
     public void rebuild() {
+        try {
+            for (ValueAnimator ja : jellyMap.values()) {
+                ja.cancel();
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
+        jellyMap.clear();
         rail.removeAllViews();
         rail.setOrientation(LinearLayout.VERTICAL);
         rail.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -272,25 +273,14 @@ public final class PageStrip extends FrameLayout {
         // v53: 加号/扳手 与 笔 移出分页栏 (独立动作层, 由 PanelRoot
         // 装配在 分页栏右上层 / 应用列表外侧) —— 分页栏只剩页签本身,
         // 横纵两排都不再内嵌符号
+        // v109: 独立动作层一并撤除, 分页栏即全栏只剩页签
         pills = new TextView[n];
         for (int i = 0; i < n; i++) {
             pills[i] = makePill(i, cur, textSp);
         }
         if (vertical) {
-            // v95: 列首动作位 —— "+" (编辑态 = 扳手) 位居分页栏上部
-            // (页1 之前); 横屏底部模式按反馈 "+" 应在分页栏上部
-            if (plusAtTop && showPlus) {
-                rail.addView(editMode ? makeWrench() : makePlus(),
-                        plusLpV());
-            }
             for (int i = 0; i < n; i++) {
                 rail.addView(pills[i], pillLpV());
-            }
-            // v93: 列尾动作位 —— "+" (编辑态 = 扳手) 跟分页栏放一列
-            // (页签之后, 列底端; 尊重 showPlus —— 设定面板开启时不显示)
-            if (plusAtEnd && !plusAtTop && showPlus) {
-                rail.addView(editMode ? makeWrench() : makePlus(),
-                        plusLpV());
             }
         } else {
             try {
@@ -320,67 +310,6 @@ public final class PageStrip extends FrameLayout {
 
     private int lastCur = -1;
 
-    private TextView makePlus() {
-        TextView plus = new TextView(ctx);
-        plus.setText("+");
-        plus.setTextSize(24);
-        plus.setTextColor(0xFFFFFFFF);
-        // v57: 深色投影 —— 浅色壁纸/浅色面板上白 "+" 也清晰可见
-        plus.setShadowLayer(dp(2), 0, dp(1), 0xAA000000);
-        plus.setGravity(Gravity.CENTER);
-        // v41: "+" 挂全局字体 (分页栏重建发生在 PanelRoot.applyFont 之后,
-        // 新建 TextView 不再带自设字体 —— 同页签文字变默认的根因)
-        plus.setTypeface(FontKit.current(ctx));
-        // v20: 只留 "+" 符号 (去阴影底衬; 上层栏透明无背景)
-        plus.setPadding(0, 0, 0, dp(2));
-        plus.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (cb != null) {
-                    cb.onAddPanel();
-                }
-            }
-        });
-        plus.setOnLongClickListener(new OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                if (cb != null) {
-                    cb.onOpenSettings();
-                }
-                return true;
-            }
-        });
-        return plus;
-    }
-
-    /** 扳手符号 (编辑态 "+" 位; 单击 = 开/收设定面板, 长按同) */
-    private View makeWrench() {
-        Widgets.WrenchView w = new Widgets.WrenchView(ctx);
-        w.setInk(0xFFFFFFFF);
-        w.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (cb != null) {
-                    cb.onOpenSettings();
-                }
-            }
-        });
-        w.setOnLongClickListener(new OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                if (cb != null) {
-                    cb.onOpenSettings();
-                }
-                return true;
-            }
-        });
-        FrameLayout box = new FrameLayout(ctx);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(26), dp(26),
-                Gravity.CENTER);
-        box.addView(w, lp);
-        return box;
-    }
-
     /** "笔" 符号 (v40): 分页栏一旁, 点按 = 修改当前页名称/页色 */
     private View makePen() {
         Widgets.PenView w = new Widgets.PenView(ctx);
@@ -403,9 +332,8 @@ public final class PageStrip extends FrameLayout {
     /**
      * 横排 (底部顶栏): 比例-分 = 分页栏高度 (块高在 rebuild 定, v12 语义);
      * v58: 页签按 面板横向区域 / 分页数 权重均分 (去掉 定宽/封顶/横向滚动
-     * —— 旧 定宽+滚动 在 横屏/自由窗口 下会溢出裁边, 页1/页8 显示不全);
-     * 行尾固定 44dp 加号动作位 = 分页栏右上侧 (编辑态 = 扳手), 动作符号
-     * 随分页栏本体排布, 底部模式不再依赖独立动作层。
+     * —— 旧 定宽+滚动 在 横屏/自由窗口 下会溢出裁边, 页1/页8 显示不全)。
+     * v109: 行尾加号动作位已随 "+" 取消一并撤除, 整行只剩页签。
      */
     private void rebuildHorizontal() {
         int n = pills.length;
@@ -420,15 +348,6 @@ public final class PageStrip extends FrameLayout {
             plp.rightMargin = gap / 2;
             row.addView(pills[i], plp);
         }
-        // v92: 行尾动作位尊重 showPlus —— 横屏侧栏模式 (底部排版横条)
-        // 隐藏行尾 "+", 加号移到面板外层动作列 (与分页栏同水平)
-        if (showPlus) {
-            View act = editMode ? makeWrench() : makePlus();
-            LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                    dp(44), pillH);
-            alp.leftMargin = gap / 2;
-            row.addView(act, alp);
-        }
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -437,11 +356,6 @@ public final class PageStrip extends FrameLayout {
         hlp.leftMargin = dp(4);
         hlp.rightMargin = dp(4);
         rail.addView(row, hlp);
-    }
-
-    /** v53: 独立动作层首槽符号 (加号; 编辑态 = 扳手) —— 由 PanelRoot 装配 */
-    public View actionPrimary() {
-        return editMode ? makeWrench() : makePlus();
     }
 
     /** v53: 独立动作层 "笔" 符号 (页改名/页色; 是否入列由 PanelRoot 决定) */
@@ -455,16 +369,6 @@ public final class PageStrip extends FrameLayout {
                 LinearLayout.LayoutParams.MATCH_PARENT, pillH);
         lp.topMargin = dp(2);
         lp.bottomMargin = dp(2);
-        lp.leftMargin = dp(2);
-        lp.rightMargin = dp(2);
-        return lp;
-    }
-
-    /** v93: 列尾加号参数 (与页签同列宽, 固定 30dp 高) */
-    private LinearLayout.LayoutParams plusLpV() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(30));
-        lp.topMargin = dp(4);
         lp.leftMargin = dp(2);
         lp.rightMargin = dp(2);
         return lp;
@@ -490,11 +394,8 @@ public final class PageStrip extends FrameLayout {
             // v53: 分页栏只剩页签 (符号移出独立动作层), 不再预留符号行
             // v55: 页签块高 = 应用列表纵向长度 / 分页数 (不再 28dp 封顶)
             // —— 各分页自适应铺满应用列表纵向
-            // v93: 列尾加号占位预留 (plusAtEnd) —— 页签块高让出加号行,
-            // 页签与加号全部落在分页栏列内 (不再被面板下缘裁掉)
-            // v95: 列首加号 (plusAtTop) 同样预留一行
-            int res93 = (plusAtEnd || plusAtTop) && showPlus ? dp(38) : 0;
-            int block = (railBudgetPx - dp(2) - res93) / n - dp(4);
+            // v109: 列首/列尾加号位已随 "+" 取消撤除, 不再预留符号行
+            int block = (railBudgetPx - dp(2)) / n - dp(4);
             h = Math.max(dp(22), block);
         }
         return h;
@@ -566,7 +467,10 @@ public final class PageStrip extends FrameLayout {
     /**
      * 统一手势 (v11):
      * - 编辑态: 长按后拖动 = 换序; 单击 = 切页 (v31 不再弹页编辑弹窗);
-     * - 非编辑态: 单击 = 选页 (再点当前页 = 展开/收拢); 无长按行为, 滑动不换序。
+     * - 非编辑态: 单击 = 选页 (再点当前页 = 展开/收拢);
+     *   v109 划动手势 = 沿栏划过 (液态果冻 + 管弦音效), 划程超过阈值:
+     *   纵排 上划 = 设定面板 / 下划 = 添加应用窗口;
+     *   横排 左划 = 设定面板 / 右划 = 添加应用窗口。
      */
     private boolean pillTouch(View v, final int i, MotionEvent ev) {
         switch (ev.getActionMasked()) {
@@ -577,6 +481,12 @@ public final class PageStrip extends FrameLayout {
                 moved = false;
                 dragging = false;
                 longPending = editMode;
+                // v109: 划动手势起点 (反馈判定 + 划过胶囊记录)
+                swipeX = ev.getRawX();
+                swipeY = ev.getRawY();
+                swipeJellyIdx = -1;
+                // v110: 划动反馈未激活 (沿栏主导且 >=16dp 才激活)
+                swipeEngaged = false;
                 // v30: 让位交互登记 (被拖页签跟手, 目标页动画让位)
                 dragPill = v;
                 pillDownX = ev.getRawX();
@@ -595,6 +505,23 @@ public final class PageStrip extends FrameLayout {
                     moved = true;
                     longPending = false;
                     handler.removeCallbacks(longFire);
+                }
+                // v110: 非编辑态划动 = 液态果冻 + 箜篌音效 (划过的胶囊逐枚
+                // 触发); 反馈需沿栏方向主导且划程 >=16dp 才激活 (激活后
+                // 持续到松手) —— 轻漂/横向漂移的点击不再被划动反馈劫持,
+                // 点击回退三分损益音效
+                if (!editMode && moved && !dragging) {
+                    float sax = ev.getRawX() - swipeX;
+                    float say = ev.getRawY() - swipeY;
+                    float along = vertical ? say : sax;
+                    float cross = vertical ? sax : say;
+                    if (!swipeEngaged && Math.abs(along) >= dp(16)
+                            && Math.abs(along) > Math.abs(cross)) {
+                        swipeEngaged = true;
+                    }
+                    if (swipeEngaged) {
+                        swipeFeedback(ev);
+                    }
                 }
                 // 仅编辑态且长按已触发才拖动换序 (滑动本身不重排)
                 if (moved && dragging && downIdx >= 0) {
@@ -628,6 +555,18 @@ public final class PageStrip extends FrameLayout {
                             : pillIndexAtX(ev.getRawX());
                     if (target >= 0 && target != downIdx) {
                         if (target != hoverIdx) {
+                            // v103: 让位目标变更时先把上一枚目标页签复位
+                            // —— 旧式只叠加平移不复位, 连续下拖时途经的
+                            // 页签逐枚堆到被拖页签原槽位 (视觉 "每往下拖
+                            // 就有分页消失", 实为多枚叠在一处); 复位后每帧
+                            // 只有一枚目标页签让位 (览落到游的初始位置)
+                            if (hoverIdx >= 0 && pillViews != null
+                                    && hoverIdx < pillViews.length
+                                    && pillViews[hoverIdx] != null) {
+                                pillViews[hoverIdx].animate()
+                                        .translationX(0f).translationY(0f)
+                                        .setDuration(120).start();
+                            }
                             hoverIdx = target;
                             previewSwap(downIdx, target);
                         }
@@ -652,6 +591,9 @@ public final class PageStrip extends FrameLayout {
                 // v40: 拖动结束恢复页签原透明度
                 if (wasDrag) {
                     styleAllPills(false);
+                    // v106: 松手恢复当前页指示 (先复位隐藏标记再重建, 让
+                    // alignIndicator 重放定位/动画)
+                    setIndicatorHidden(false);
                 }
                 dragging = false;
                 hoverIdx = -1;
@@ -689,9 +631,34 @@ public final class PageStrip extends FrameLayout {
                         rebuild();
                     }
                 }
-                if (!wasDrag && !moved
+                if (!wasDrag) {
+                    // v109: 分页栏划动手势 (非编辑态) —— 沿栏划程超过阈值
+                    // (>=34dp) 即开对应窗口: 纵排 上划/横排 左划 = 设定面板;
+                    // 纵排 下划/横排 右划 = 添加应用窗口 (替代原 "+" 入口)
+                    if (!editMode && moved
+                            && ev.getActionMasked() == MotionEvent.ACTION_UP
+                            && tapped >= 0) {
+                        float ax = ev.getRawX() - swipeX;
+                        float ay = ev.getRawY() - swipeY;
+                        float along = vertical ? ay : ax;
+                        float cross = vertical ? ax : ay;
+                        if (Math.abs(along) >= dp(34)
+                                && Math.abs(along) >= Math.abs(cross)) {
+                            if (cb != null) {
+                                if (along < 0) {
+                                    cb.onOpenSettings();
+                                } else {
+                                    cb.onAddPanel();
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                }
+                if (!wasDrag
                         && ev.getActionMasked() == MotionEvent.ACTION_UP
-                        && tapped >= 0) {
+                        && tapped >= 0
+                        && (!moved || (!editMode && !swipeEngaged))) {
                     if (editMode) {
                         // v31: 编辑态单击不再弹 改名/页色 弹窗 (弹窗已迁至
                         // 设定面板 主题属分页栏); 单击 = 切页, 当前页不动作
@@ -701,7 +668,9 @@ public final class PageStrip extends FrameLayout {
                         }
                         return true;
                     }
-                    // 点击: 切页 (再点当前页 = 展开/收拢); 音效 = 本页古筝主题
+                    // 点击: 切页 (再点当前页 = 展开/收拢); 音效 = 本页
+                    // 三分损益五音 (t1..t9; v110 划动反馈不再劫持点击,
+                    // 轻漂点击同样走本分支恢复点击音)
                     splashAt(v);
                     Sfx.page(ctx, tapped);
                     if (collapsed && !editMode) {
@@ -795,6 +764,83 @@ public final class PageStrip extends FrameLayout {
 
     /** 页签拖拽起拍 (v30) */
     private void snapPills2() {
+    }
+
+    // ---- v109/v110: 分页栏划动手势 (液态果冻 + 箜篌音效 + 两窗口入口) ----
+    /** 划动起点 (屏幕坐标) */
+    private float swipeX;
+    private float swipeY;
+    /** 上一次果冻触发的胶囊下标 (-1 = 尚未触发) */
+    private int swipeJellyIdx = -1;
+    /** v110: 划动反馈是否已激活 (沿栏主导且划程 >=16dp; 激活后持续到松手;
+     *  未激活的轻漂/横向漂移一律按点击处理, 三分损益点击音不再被顶掉) */
+    private boolean swipeEngaged;
+    /** 进行中的果冻动画 (按胶囊视图登记, 重建时统一取消) */
+    private final java.util.HashMap<View, ValueAnimator> jellyMap =
+            new java.util.HashMap<View, ValueAnimator>();
+
+    /** 划过胶囊反馈: 命中页签逐枚果冻摆动 + 箜篌音效 (同枚不重复触发) */
+    private void swipeFeedback(MotionEvent ev) {
+        try {
+            int idx = vertical ? pillIndexAt(ev.getRawY())
+                    : pillIndexAtX(ev.getRawX());
+            if (idx < 0 || idx >= pills.length || pills[idx] == null) {
+                return;
+            }
+            if (idx != swipeJellyIdx) {
+                swipeJellyIdx = idx;
+                jelly(pills[idx]);
+                Sfx.orch(ctx, idx);
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
+    }
+
+    /**
+     * 液态果冻摆动: 挤压-回弹阻尼振荡 (scaleX/scaleY 反相, 体积近似
+     * 守恒), 460ms 内衰减归位 —— 手指划过的胶囊 "果冻化" 的手感来源。
+     */
+    private void jelly(final View v) {
+        try {
+            ValueAnimator prev = jellyMap.get(v);
+            if (prev != null) {
+                prev.cancel();
+                jellyMap.remove(v);
+            }
+            ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(460);
+            a.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(ValueAnimator an) {
+                    try {
+                        float t = (Float) an.getAnimatedValue();
+                        float decay = (float) Math.exp(-3.6 * t);
+                        float wob = (float) Math.sin(t * Math.PI * 3.0);
+                        v.setScaleX(1f + 0.30f * decay * wob);
+                        v.setScaleY(1f - 0.24f * decay * wob);
+                    } catch (Throwable t2) {
+                        // 不崩
+                    }
+                }
+            });
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator an) {
+                    try {
+                        v.setScaleX(1f);
+                        v.setScaleY(1f);
+                    } catch (Throwable t2) {
+                        // 不崩
+                    }
+                    jellyMap.remove(v);
+                }
+            });
+            jellyMap.put(v, a);
+            a.start();
+        } catch (Throwable t) {
+            // 不崩
+        }
     }
 
     private int pillIndexAt(float rawY) {
@@ -1016,6 +1062,8 @@ public final class PageStrip extends FrameLayout {
         private float curY;
         private boolean vert;
         private boolean smear;
+        /** v106: 拖拽期间隐藏 (当前页线框/抹痕不跟手, 拖拽中不画) */
+        private boolean hidden;
         private float sw;
         private float sh;
         private ValueAnimator anim;
@@ -1023,6 +1071,17 @@ public final class PageStrip extends FrameLayout {
 
         Indicator(Context c) {
             super(c);
+        }
+
+        /** v106: 隐藏开关 (变化即取消动画并重绘; 复位后由宿主重放定位) */
+        void setHidden(boolean h) {
+            if (hidden != h) {
+                hidden = h;
+                if (h && anim != null) {
+                    anim.cancel();
+                }
+                invalidate();
+            }
         }
 
         void target(float cx, float cy, float w, float h, boolean animate) {
@@ -1087,7 +1146,8 @@ public final class PageStrip extends FrameLayout {
 
         @Override
         protected void onDraw(Canvas c) {
-            if (curX < 0 || tw <= 0) {
+            // v106: 拖拽中隐藏 (细蓝环 = 用户所称 "当前页线框")
+            if (hidden || curX < 0 || tw <= 0) {
                 return;
             }
             if (smear) {

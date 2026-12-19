@@ -39,7 +39,8 @@ import java.util.List;
  * - + 号面板 (应用/快捷方式/网页) 浮层; 编辑态随设定面板开关;
  * - 输入框聚焦 / 软键盘弹出期间 隐藏主页面板 (设定面板扩展至全高, +面板上移);
  * - 快捷设置磁贴 (XcTileService): 系统快捷设置栏可添加 "舷窗" (点按弹出面板);
- *   注: 反射拉起系统快捷设置在部分 ROM 会令系统界面崩溃, 已移除。
+ *   注: 反射拉起系统快捷设置在部分 ROM 会令系统界面崩溃, 已移除;
+ *   v133: 面板获焦点时反射 collapsePanels 收拢展开的通知栏 (横屏生效)。
  */
 public class PanelActivity extends Activity {
 
@@ -80,8 +81,6 @@ public class PanelActivity extends Activity {
     private boolean panelHidden;
     /** 自设底图选图归属页 (v31: -1 = 全局; 页 = 页覆写) */
     private int pendingPickScope = -1;
-    /** 侧栏设定面板开启时的悬浮 "+" (面板右上角黄区) */
-    private android.widget.TextView floatPlus;
 
     /** 设定面板是否开启 */
     public boolean settingsOpen() {
@@ -152,10 +151,16 @@ public class PanelActivity extends Activity {
     }
 
     /** v60: 设定面板打开时的面板沉底开关 —— 轮盘引擎恒沉底 (v40);
-     *  竖屏侧栏沉底 (v38/v52 联动恢复); 横屏侧栏不沉底 (v59 贴边纵长窗) */
+     *  竖屏侧栏沉底 (v38/v52 联动恢复); 横屏侧栏不沉底 (v59 贴边纵长窗)
+     *  v97: 横屏侧栏改 让位到右缘 (v86 语义) —— 侧栏开关不再分朝向
+     *  v102: 横屏开设定面板一律让位到右缘 (与存储方位无关) —— 旧式按
+     *  存储方位判定, 横屏 主页=居下 时恒 false, 主面板停在旋转停靠边
+     *  (逆时针贴右/顺时针贴左), 顺时针时与贴左的设定面板叠压 (反馈
+     *  "横屏居左/右打开设定面板, 主页面板应该移至右侧, 设定面板展开
+     *  铺满左侧屏幕"); 现横屏恒沉位, 竖屏语义不变 (底部模式不沉底) */
     private boolean sheetSinkMode() {
-        return Prefs.engineMode() == 1
-                || (Prefs.homePos() != 0 && !inLandscape());
+        return Prefs.engineMode() == 1 || Prefs.homePos() != 0
+                || inLandscape();
     }
 
     /** v60: 面板重排 (底部↔侧栏/方位切换) 后, 等 dock 布局落定 再按新
@@ -205,13 +210,31 @@ public class PanelActivity extends Activity {
                     int avail;
                     if (panelHidden) {
                         avail = root.getHeight() - top - dp(8);
-                    } else if (fullLandscape() && Prefs.homePos() == 0) {
-                        // v89: 全屏横屏底部模式 = 刚体主面板贴侧边全高,
-                        // 设定面板贴对侧纵长窗 (纵向铺满, 不按面板顶缘收缩)
-                        avail = root.getHeight() - top - dp(8);
-                    } else if (Prefs.homePos() != 0 && inLandscape()) {
+                    } else if (inLandscape()) {
                         // v59: 横屏侧栏 = 设定面板贴应用列表侧边, 纵向铺满
                         // (不再按面板顶缘收缩 —— 面板与设定面板并排)
+                        // v99: 按生效方位判定 (互换回归 v85, 竖屏底栏
+                        // 横屏呈侧栏时同样并排)
+                        // v102: 横屏一律左右分栏 (与存储方位无关) ——
+                        // 主面板让位到右缘, 设定面板铺满左侧全高
+                        // v118: 回退 v114 口径 (撤 v117 横竖屏同语沉底;
+                        // 反馈 "横屏居左/右面板应该回退到v114版本")
+                        // v119: 分流 —— 横条形态 = 上下叠置, 高度收在
+                        // 横条对侧; 存储居下 (全高列) 保持铺满
+                        // v120: 分流保留, 语义更新 —— 存储居左/右 (横条
+                        // 形态) 横条沉底 (dock 同步), 设定面板满宽自顶
+                        // 收到横条上缘 (与竖屏底栏同构); 存储居下 (全高
+                        // 列贴原侧) 保持铺满 (纵长窗贴列对侧)
+                        // v122: 横屏两形态统一 —— 居左/右列 原地不动 +
+                        // 设定面板对侧纵长窗 (v114 左右分栏, 撤沉底+满
+                        // 宽顶拼接), 可用高恒铺满 (与 landBottom 同式)
+                        // v123: 恢复 v119 分流 —— 存储居左/右 (横条形态)
+                        // 可用高 = 根高 - 顶距 - 横条占高 - 缝隙 (上下叠
+                        // 置, stripSheetAvail); 存储居下铺满
+                        // v124: 曾改 主面板沉竖屏底缘全高列 (landBottom 同式)
+                        // v125: 横屏统一铺满 —— 主面板 = 居左/右排版横条
+                        // 沿边沉向竖屏底缘端 (撤列改排), 设定面板贴竖屏
+                        // 顶侧纵长窗, 纵向铺满
                         avail = root.getHeight() - top - dp(8);
                     } else if (Prefs.homePos() != 0) {
                         // v60: 竖屏侧栏回 v38/v52 —— 沉底面板之上 (面板
@@ -236,6 +259,39 @@ public class PanelActivity extends Activity {
                 }
             }
         });
+    }
+
+    /** v119: 横屏横条形态 设定面板上下叠置可用高 = 根高 - 顶距 -
+     *  横条占高 - 缝隙 (横条贴顶/贴底同式: 贴顶时面板自 top 收到横条
+     *  上缘, 贴底时面板底缘贴屏底、顶缘收到横条下缘)。
+     *  v120: 横条开设定面板恒沉底 (存储方位侧 + 底缘, dock 同步),
+     *  设定面板满宽自顶拼接, 本式即 面板底缘收到横条上缘 - 12dp。 */
+    private int stripSheetAvail(int top) {
+        int rh = root.getHeight();
+        return Math.max(dp(180),
+                rh - top - stripHeightEstimate() - dp(12));
+    }
+
+    /** v119: 主面板横条占高估算 (布局参数宽高 dock 同帧已写, 恒新于
+     *  实测; 量不出回落实测, 再回落 屏高 22%) */
+    private int stripHeightEstimate() {
+        try {
+            ViewGroup.LayoutParams vlp = panel.getLayoutParams();
+            if (vlp instanceof FrameLayout.LayoutParams) {
+                int h = ((FrameLayout.LayoutParams) vlp).height;
+                if (h > 0) {
+                    return h;
+                }
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
+        int h = panel.getHeight();
+        if (h > 0) {
+            return h;
+        }
+        return Math.round(getResources().getDisplayMetrics()
+                .heightPixels * 0.22f);
     }
 
     /**
@@ -530,6 +586,22 @@ public class PanelActivity extends Activity {
                 // 旧系统忽略
             }
         }
+        // v102: 窗口框架不因系统栏出现而收缩/下移 (fit-insets 置零) ——
+        // 横屏开小窗时 ROM 会显示状态栏 (小窗为非全屏窗口, 系统栏随焦点
+        // 窗口重现), 旧式窗口框架随状态栏出现而整体下移 (面板顶缘被顶下
+        // 一条状态栏高 = 观感 "状态栏被拉出"); 置零后窗口框架恒整屏,
+        // 状态栏即使出现也只覆盖不推移
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                WindowManager.LayoutParams wlp =
+                        getWindow().getAttributes();
+                wlp.setFitInsetsTypes(0);
+                wlp.setFitInsetsSides(0);
+                getWindow().setAttributes(wlp);
+            } catch (Throwable tFI) {
+                // 旧系统忽略
+            }
+        }
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -569,6 +641,27 @@ public class PanelActivity extends Activity {
                 v.setPadding(0, 0, 0, 0);
                 imeBottom = bottom;
                 applyInputState();
+                // v102: 小窗开启期间 (ffScope) 状态栏被 ROM 重新显示时,
+                // 立即重申隐藏请求 (小窗启动会让系统栏随焦点窗口重现,
+                // 面板顶缘被顶下 = 观感 "横屏开小窗下拉状态栏"; 重申后
+                // 状态栏收回, 面板顶缘回原位)
+                // v118: 仅竖屏重申 —— 横屏已取消隐藏状态栏设定 (反馈
+                // "打开小窗会退出面板（应该取消横屏隐藏状态栏设定）"),
+                // 不再与小窗争抢状态栏
+                if (ffScope && !landNoStatusBarHide()
+                        && Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        if (ins.isVisible(WindowInsets.Type.statusBars())) {
+                            android.view.WindowInsetsController ctl =
+                                    getWindow().getInsetsController();
+                            if (ctl != null) {
+                                ctl.hide(WindowInsets.Type.statusBars());
+                            }
+                        }
+                    } catch (Throwable tSB) {
+                        // 不崩
+                    }
+                }
                 return ins.consumeSystemWindowInsets();
             }
         });
@@ -594,12 +687,20 @@ public class PanelActivity extends Activity {
                     sheet.close();
                     return;
                 }
+                if (inLandscape()) {
+                    // v98: 横屏取消所有悬浮状态胶囊 —— 点面板外一律收起
+                    // (不再进入悬浮胶囊/贴边悬浮; v97 的 横屏任意方位出
+                    // 悬浮球 / 胶囊随方位落位 均按反馈撤除)
+                    finishQuietly();
+                    return;
+                }
                 if (Prefs.homePos() != 0) {
                     // v21: 侧栏只有 展开 / 悬浮 两态 —— 点屏幕边缘立即进入
                     // 悬浮 (半露胶囊), 不再有 "先收成窄条" 的折叠态
                     // v96: 横屏同样走悬浮胶囊 (与竖屏同步) —— v95 曾在横屏
                     // 改走面板自身折叠窄条 (反馈 "出现的是分页栏折叠面板,
                     // 与竖屏不同步"), 现撤除该分支, 横竖屏同语
+                    // (v98: 横屏分支已撤, 仅竖屏侧栏保留悬浮胶囊)
                     enterFloating();
                     return;
                 }
@@ -624,16 +725,8 @@ public class PanelActivity extends Activity {
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         rotWrap.addView(panel, plp);
         panel.applyOutline();
-        // v54: 透明动作层宿主 —— 加号/扳手/笔 悬浮在面板外缘 (不占面板
-        // 底图, 与屏幕沉浸); 层级在 面板 之上、设定面板 之下
-        FrameLayout actionsLayer = new FrameLayout(this);
-        actionsLayer.setClickable(false);
-        actionsLayer.setClipChildren(false);
-        // v89: 动作层挂旋转包装层 (与面板同坐标系, 刚体旋转时一起转)
-        rotWrap.addView(actionsLayer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        panel.setActionsLayer(actionsLayer);
+        // v109: 面板外缘动作层 (加号/扳手) 已随 分页栏 "+" 显示取消一并
+        // 撤除 —— 两窗口入口 = 分页栏划动手势 (PageStrip 内实现)
         // v39: 旧版加入的网址/浏览器书签项若尚无网站描述, 后台补抓一轮
         // (每台机一次; 上限 24 项; 只补描述不动既有图标)
         AppRepo.ensureWebDescsAsync(this, new Runnable() {
@@ -653,8 +746,6 @@ public class PanelActivity extends Activity {
                 // 设定面板关闭: 面板海拔还原 (展开列表覆盖态解除)
                 panel.setElevation(dp(6));
                 panel.setEditMode(false);
-                panel.setPlusSuppressed(false);
-                showFloatPlus(false);
                 // v38: 面板从沉底态恢复居中 (侧栏模式)
                 panel.setSinkForSheet(false);
                 // 形状/风格改动后强制全量重绘图标 (避免缓存旧形状)
@@ -828,8 +919,41 @@ public class PanelActivity extends Activity {
             }
         });
 
-        if (!Prefs.firstLaunchDone()) {
+        // v128: 新用户首次启动 自动加载 说明属可视化视图 (反馈 "新用户
+        // 首次启动apk时自动加载说明属可视化视图"); v129: 按反馈 "首次
+        // 安装打开弹出的说明应该显示全部页（不只显示点击页）" —— 手势
+        // 传 -1 = 六页全展示 (点击/长按/划动 各两页)。dg_demo_done
+        // 一次性标记 (本机状态, 不进备份档); 演示窗关闭后再续 悬浮权限
+        // 首启链, 两窗不叠
+        final boolean firstRun = !Prefs.firstLaunchDone();
+        if (firstRun) {
             Prefs.firstLaunchDone(true);
+        }
+        final boolean demoRun = !Prefs.demoAutoDone();
+        if (demoRun) {
+            Prefs.demoAutoDone(true);
+        }
+        if (demoRun) {
+            root.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        SettingsSheet.showHelpDemo(PanelActivity.this, -1,
+                                firstRun ? new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        askOverlayPermission();
+                                    }
+                                } : null);
+                    } catch (Throwable t) {
+                        // 不崩; 演示失败时 首启权限链照走
+                        if (firstRun) {
+                            askOverlayPermission();
+                        }
+                    }
+                }
+            });
+        } else if (firstRun) {
             root.post(new Runnable() {
                 @Override
                 public void run() {
@@ -883,6 +1007,12 @@ public class PanelActivity extends Activity {
      * 无悬浮权限 = 回退 v14 显示 (半胶囊平移贴边, 点外部保持悬浮)。
      */
     private void enterFloating() {
+        // v98: 横屏取消所有悬浮状态胶囊 —— 横屏下不再收胶囊/贴边,
+        // 一律直接收起面板 (反馈 "横屏状态下取消所有悬浮状态胶囊显示")
+        if (inLandscape()) {
+            finishQuietly();
+            return;
+        }
         boolean overlay = false;
         try {
             overlay = Settings.canDrawOverlays(this);
@@ -892,13 +1022,9 @@ public class PanelActivity extends Activity {
         if (overlay) {
             try {
                 FloatCapsule.show(getApplicationContext(),
-                        Prefs.homePos() == 1, Prefs.curTab());
+                        Prefs.homePos(), Prefs.curTab());
                 // v19: 胶囊亮出的同一帧把面板本体藏起, finish 过渡期间
                 // 不再在胶囊后露出第二圈胶囊 (两圈胶囊根治)
-                // v55: 动作层/悬浮 "+" 同帧隐藏 —— 否则符号留在根层随
-                // 窗口关闭过渡划落 (侧栏点屏幕切悬浮球后 "+" 下坠)
-                panel.hideActions();
-                showFloatPlus(false);
                 panel.setVisibility(View.GONE);
                 Prefs.floatReopen(true);
                 finishQuietly();
@@ -940,16 +1066,18 @@ public class PanelActivity extends Activity {
     private static final class FeatherPillDrawable extends
             android.graphics.drawable.Drawable {
         private final int color;
-        private final boolean left;
+        /** v97: 贴屏边 —— 0=左缘 / 1=右缘 / 2=底缘 (横排胶囊) */
+        private final int edge;
         private final boolean sel;
         private final float den;
         private final android.graphics.Paint p =
                 new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.RectF rf = new android.graphics.RectF();
 
-        FeatherPillDrawable(int color, boolean leftSide, boolean selected) {
+        /** v97: edge 0=左贴屏 / 1=右贴屏 / 2=底贴屏 (替代原 left 布尔) */
+        FeatherPillDrawable(int color, int edgeSide, boolean selected) {
             this.color = color | 0xFF000000;
-            left = leftSide;
+            edge = edgeSide;
             sel = selected;
             den = android.content.res.Resources.getSystem()
                     .getDisplayMetrics().density;
@@ -968,7 +1096,9 @@ public class PanelActivity extends Activity {
             float w = b.width();
             float h = b.height();
             float rr = Math.min(w, h) * 0.5f;
-            float[] radii = left
+            float[] radii = edge == 2
+                    ? new float[]{rr, rr, rr, rr, 0, 0, 0, 0}
+                    : edge == 0
                     ? new float[]{0, 0, rr, rr, rr, rr, 0, 0}
                     : new float[]{rr, rr, 0, 0, 0, 0, rr, rr};
             rf.set(0, 0, w, h);
@@ -990,10 +1120,42 @@ public class PanelActivity extends Activity {
             // 均匀覆盖, 拼在一起凑成完整圆头); 同色, 只有透明度变化
             // (贴屏缘最浓 -> 弧侧渐隐); 不再四/五轮的 "实心矩形 +
             // 放射丝" 两段式 (真机观感 = 一列实心方块)
-            float dir = left ? 1f : -1f;          // 丝延伸方向 (屏内侧)
-            float capCx = left ? w - rr : rr;     // 圆头圆心
+            if (edge == 2) {
+                // v97: 底部落位 = 竖向镜像 —— 丝根沿底缘直边排布 (根粗
+                // 相邻重叠成实心边), 向上延伸渐细渐淡, 丝尖全部落在顶缘
+                // 圆头外缘弧上 (半圆 0..180° 方位均匀覆盖); 同色只有
+                // 透明度变化, 全丝共用一只轴向渐变 (贴屏缘最浓 -> 弧侧渐隐)
+                float capCy = rr;
+                float cx = w * 0.5f;
+                p.setShader(new android.graphics.LinearGradient(
+                        0, h, 0, 0,
+                        new int[]{cl | 0xFF000000, cl | 0x2E000000},
+                        new float[]{0f, 1f},
+                        android.graphics.Shader.TileMode.CLAMP));
+                int nB = 41;                      // 无数条丝
+                float gapB = w / (float) (nB - 1);
+                float rootWB = gapB * 2.0f;
+                for (int i = 0; i < nB; i++) {
+                    float rootX = rootWB / 2f + (w - rootWB)
+                            * i / (float) (nB - 1);
+                    double angB = Math.toRadians(
+                            180.0 * i / (double) (nB - 1));
+                    float tipX = cx + (float) Math.cos(angB) * rr;
+                    float tipY = capCy - (float) Math.sin(angB) * rr;
+                    android.graphics.Path sp = new android.graphics.Path();
+                    sp.moveTo(rootX - rootWB / 2f, h);
+                    sp.lineTo(rootX + rootWB / 2f, h);
+                    sp.lineTo(tipX, tipY);
+                    sp.close();
+                    c.drawPath(sp, p);
+                }
+                p.setShader(null);
+                return;
+            }
+            float dir = edge == 0 ? 1f : -1f;     // 丝延伸方向 (屏内侧)
+            float capCx = edge == 0 ? w - rr : rr; // 圆头圆心
             float cy = h * 0.5f;
-            float edgeX = left ? 0f : w;          // 屏缘直边 (丝根所在)
+            float edgeX = edge == 0 ? 0f : w;     // 屏缘直边 (丝根所在)
             p.setShader(null);
             p.setStyle(android.graphics.Paint.Style.FILL);
             // 全局轴向透明度渐变: 贴屏缘 0xFF (最浓) -> 弧最远点 0x2E
@@ -1046,21 +1208,25 @@ public class PanelActivity extends Activity {
         private static FloatCapsule active;
         private static WindowManager wm;
 
-        final boolean left;
+        /** v97: 胶囊随 homePos 落位 —— 0=底部 (横排页签) / 1=左 / 2=右 */
+        final int side;
         int page;
         final LinearLayout pillCol;
 
-        FloatCapsule(android.content.Context c, boolean leftSide, int pageIdx) {
+        FloatCapsule(android.content.Context c, int sideIdx, int pageIdx) {
             super(c);
-            left = leftSide;
+            side = sideIdx;
             page = pageIdx;
             pillCol = new LinearLayout(c);
-            pillCol.setOrientation(LinearLayout.VERTICAL);
-            pillCol.setGravity(Gravity.CENTER_VERTICAL);
+            pillCol.setOrientation(side == 0 ? LinearLayout.HORIZONTAL
+                    : LinearLayout.VERTICAL);
+            pillCol.setGravity(side == 0 ? Gravity.CENTER_HORIZONTAL
+                    : Gravity.CENTER_VERTICAL);
             addView(pillCol, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER_VERTICAL));
+                    side == 0 ? Gravity.CENTER_HORIZONTAL
+                            : Gravity.CENTER_VERTICAL));
             setClickable(true);
             setLongClickable(true);
             setOnLongClickListener(new OnLongClickListener() {
@@ -1079,6 +1245,29 @@ public class PanelActivity extends Activity {
             });
         }
 
+        @Override
+        protected void onConfigurationChanged(
+                android.content.res.Configuration newConfig) {
+            super.onConfigurationChanged(newConfig);
+            // v98: 旋转到横屏 = 已挂胶囊一并取消 (反馈 "横屏状态下取消
+            // 所有悬浮状态胶囊显示"); 胶囊窗口比 Activity 活得久,
+            // 由胶囊视图自身监听配置变化收尾
+            try {
+                if (newConfig != null && newConfig.orientation
+                        == android.content.res.Configuration
+                        .ORIENTATION_LANDSCAPE) {
+                    post(new Runnable() {
+                        @Override
+                        public void run() {
+                            remove();
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                // 不崩
+            }
+        }
+
         private int dp(float v) {
             return Math.round(v * getResources().getDisplayMetrics().density);
         }
@@ -1088,6 +1277,14 @@ public class PanelActivity extends Activity {
             int n = Math.max(1, Prefs.pageCount());
             return Math.min(n * dp(34) + dp(10),
                     Math.round(getResources().getDisplayMetrics().heightPixels
+                            * 0.62f));
+        }
+
+        /** v97: 底部落位折叠宽 = 全部页签横排 (上限 62% 屏宽) */
+        private int collapsedW() {
+            int n = Math.max(1, Prefs.pageCount());
+            return Math.min(n * dp(34) + dp(10),
+                    Math.round(getResources().getDisplayMetrics().widthPixels
                             * 0.62f));
         }
 
@@ -1102,12 +1299,22 @@ public class PanelActivity extends Activity {
             t.setText("");
             t.setContentDescription(Prefs.pageName(i));
             // v77: 羽化页签 (贴屏缘实色 -> 圆头侧渐淡 + 羽纹); 当前页白环
+            // v97: 底部落位 = 横排签 (贴底缘平直); 居左/右沿用原朝向
             t.setBackground(new FeatherPillDrawable(
-                    Prefs.pageColor(getContext(), i), left, i == page));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    Prefs.pageColor(getContext(), i),
+                    side == 0 ? 2 : (side == 1 ? 0 : 1), i == page));
+            LinearLayout.LayoutParams lp = side == 0
+                    ? new LinearLayout.LayoutParams(dp(26),
+                    ViewGroup.LayoutParams.MATCH_PARENT)
+                    : new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(26));
-            lp.topMargin = dp(4);
-            lp.bottomMargin = dp(4);
+            if (side == 0) {
+                lp.leftMargin = dp(4);
+                lp.rightMargin = dp(4);
+            } else {
+                lp.topMargin = dp(4);
+                lp.bottomMargin = dp(4);
+            }
             t.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1142,11 +1349,12 @@ public class PanelActivity extends Activity {
             }
         }
 
-        /** 悬浮窗口 LayoutParams (v77 七轮抽出: 自愈重挂复用同一几何) */
-        private static WindowManager.LayoutParams floatLp(FloatCapsule v,
-                                                          boolean leftSide) {
+        /** 悬浮窗口 LayoutParams (v77 七轮抽出: 自愈重挂复用同一几何;
+         *  v97: 随 homePos 落位 —— 居下=底缘横排 / 居左=左缘 / 居右=右缘) */
+        private static WindowManager.LayoutParams floatLp(FloatCapsule v) {
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    v.railW(), v.collapsedH(),
+                    v.side == 0 ? v.collapsedW() : v.railW(),
+                    v.side == 0 ? v.railW() : v.collapsedH(),
                     Build.VERSION.SDK_INT >= 26
                             ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                             : WindowManager.LayoutParams.TYPE_PHONE,
@@ -1154,7 +1362,9 @@ public class PanelActivity extends Activity {
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                     android.graphics.PixelFormat.TRANSLUCENT);
-            lp.gravity = (leftSide ? Gravity.LEFT : Gravity.RIGHT)
+            lp.gravity = v.side == 0
+                    ? Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+                    : (v.side == 1 ? Gravity.LEFT : Gravity.RIGHT)
                     | Gravity.CENTER_VERTICAL;
             lp.x = 0;
             lp.y = 0;
@@ -1162,15 +1372,27 @@ public class PanelActivity extends Activity {
         }
 
         /** 显示悬浮胶囊 (半露折叠态; 先移除旧实例) */
-        static void show(android.content.Context app, boolean leftSide,
+        static void show(android.content.Context app, int sideIdx,
                          int pageIdx) {
+            // v98: 横屏取消所有悬浮状态胶囊 —— 横屏下不再挂胶囊 (旧实例
+            // 若在, 一并移除); 竖屏行为不变
+            try {
+                if (app.getResources().getConfiguration().orientation
+                        == android.content.res.Configuration
+                        .ORIENTATION_LANDSCAPE) {
+                    remove();
+                    return;
+                }
+            } catch (Throwable t0) {
+                // 不崩
+            }
             remove();
             try {
                 wm = (WindowManager) app.getSystemService(
                         android.content.Context.WINDOW_SERVICE);
-                final FloatCapsule v = new FloatCapsule(app, leftSide, pageIdx);
+                final FloatCapsule v = new FloatCapsule(app, sideIdx, pageIdx);
                 v.rebuildPills();
-                wm.addView(v, floatLp(v, leftSide));
+                wm.addView(v, floatLp(v));
                 active = v;
                 // v77 七轮: 悬浮恒定 —— 部分_rom 全屏应用 (沉浸/游戏模式)
                 // 会静默移除 overlay 窗口 (打开全屏应用悬浮就没了);
@@ -1194,7 +1416,7 @@ public class PanelActivity extends Activity {
                                     return;
                                 }
                                 try {
-                                    wm.addView(v, floatLp(v, v.left));
+                                    wm.addView(v, floatLp(v));
                                 } catch (Throwable t) {
                                     // 重挂失败保持沉默
                                 }
@@ -1224,12 +1446,28 @@ public class PanelActivity extends Activity {
             return active != null;
         }
     }
-    /** 隐藏状态栏 (全屏沉浸, 状态栏不再显示), 导航栏保持透明 */
+    /** v118: 横屏判定 (取消横屏隐藏状态栏设定的统一口径; 异常回落竖屏) */
+    private boolean landNoStatusBarHide() {
+        try {
+            return getResources().getConfiguration().orientation
+                    == Configuration.ORIENTATION_LANDSCAPE;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 隐藏状态栏 (全屏沉浸, 状态栏不再显示), 导航栏保持透明.
+     *  v118: 按反馈 "打开小窗会退出面板（应该取消横屏隐藏状态栏设定）"
+     *  —— 横屏不再隐藏状态栏 (SYSTEM_UI_FLAG_FULLSCREEN 旗标不置、
+     *  FLAG_FULLSCREEN 窗口级请求清除, insets hide 只含导航栏): 沉浸
+     *  重申链与小窗 (freeform 非全屏窗口) 不再互相争抢状态栏, ROM
+     *  不再因沉浸冲突顶出面板; 竖屏沉浸不变 */
     private void hideSystemBars() {
+        boolean land = landNoStatusBarHide();
         try {
             int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | (land ? 0 : View.SYSTEM_UI_FLAG_FULLSCREEN)
                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
@@ -1238,15 +1476,31 @@ public class PanelActivity extends Activity {
         } catch (Throwable t) {
             // 旧系统忽略
         }
-        // API 30+: WindowInsetsController 真沉浸 (状态栏/导航栏全隐, 手势临时显示)
+        // v118: FLAG_FULLSCREEN 窗口级请求同按朝向 —— 横屏清除 (状态栏
+        // 不再隐藏), 竖屏补回 (onCreate 恒置, 此处按当前朝向校正)
+        try {
+            if (land) {
+                getWindow().clearFlags(
+                        WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            } else {
+                getWindow().addFlags(
+                        WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            }
+        } catch (Throwable tF) {
+            // 旧系统忽略
+        }
+        // API 30+: WindowInsetsController 真沉浸 (竖屏 状态栏/导航栏全隐,
+        // 手势临时显示); v118 横屏只隐导航栏, 状态栏不再请求隐藏
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 getWindow().setDecorFitsSystemWindows(false);
                 android.view.WindowInsetsController ctl =
                         getWindow().getInsetsController();
                 if (ctl != null) {
-                    ctl.hide(android.view.WindowInsets.Type.statusBars()
-                            | android.view.WindowInsets.Type.navigationBars());
+                    ctl.hide(land
+                            ? android.view.WindowInsets.Type.navigationBars()
+                            : (android.view.WindowInsets.Type.statusBars()
+                            | android.view.WindowInsets.Type.navigationBars()));
                     ctl.setSystemBarsBehavior(
                             android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 }
@@ -1261,6 +1515,38 @@ public class PanelActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             hideSystemBars();
+            // v133: 面板获得焦点时收拢展开的通知栏 (反馈 "展开/收拢状态栏
+            // 权限对横屏不起效") —— 竖屏沉浸重申 (hideSystemBars 隐状态栏)
+            // 顺带收拢通知栏; 横屏 v118 起不再隐状态栏, 磁贴/助手拉起面板
+            // 后 ROM 也不随 startActivityAndCollapse 自动收拢, 展开的通知
+            // 栏悬在面板上不落 (反馈视频 08:48 横屏面板上快捷设置悬停);
+            // 现按 EXPAND_STATUS_BAR 权限反射 StatusBarManager.collapsePanels
+            // 统一收拢 (只收拢展开的通知栏面板, 不请求隐藏状态栏本身, 与
+            // v118 横屏不隐状态栏口径不冲突; 通知栏未展开时为空操作)
+            collapseShadeIfOpen();
+        }
+    }
+
+    /**
+     * v133: 收拢展开的通知栏/快捷设置面板 (EXPAND_STATUS_BAR, 普通权限).
+     * 反射 StatusBarManager.collapsePanels —— 只把正展开的通知栏面板收起,
+     * 与 v118 "横屏不隐藏状态栏" 口径无关 (不请求隐藏状态栏, 不与小窗
+     * 争抢系统栏); 通知栏未展开时系统侧为空操作, 不影响正常使用。
+     * 反射失败 (ROM 禁反射/无此服务) 静默跳过, 恒不崩 —— 与已撤除的
+     * "反射拉起系统快捷设置" (expandSettingsPanel, 令部分 ROM 系统界面
+     * 崩溃) 不同: 收拢仅把已展开面板收起, 无界面重建路径。
+     */
+    private void collapseShadeIfOpen() {
+        try {
+            Object sb = getSystemService("statusbar");
+            if (sb == null) {
+                return;
+            }
+            java.lang.reflect.Method m = sb.getClass()
+                    .getMethod("collapsePanels");
+            m.invoke(sb);
+        } catch (Throwable t) {
+            // ROM 禁反射 / 服务缺失: 跳过 (维持旧观感, 不崩)
         }
     }
 
@@ -1301,8 +1587,11 @@ public class PanelActivity extends Activity {
                 avail = wheelSheetAvail();
             } else if (typing) {
                 avail = rootH - top - ime - dp(8);
-            } else if (fullLandscape() && Prefs.homePos() == 0) {
+            } else if (inLandscape()) {
                 // v89: 全屏横屏底部模式 = 对侧纵长窗纵向铺满
+                // v99: 生效方位 (横屏侧栏互换出 底部排版 同口径)
+                // v102: 横屏一律左右分栏 (与存储方位无关) —— 设定面板
+                // 铺满左侧全高, 主面板让位到右缘
                 avail = rootH - top - dp(8);
             } else {
                 // v53: 顶缘从布局参数推算 (弹窗键盘 insets 抖动不再误缩)
@@ -1334,8 +1623,9 @@ public class PanelActivity extends Activity {
                                     // v53: 顶缘从布局参数推算
                                     // v89: 全屏横屏底部模式 = 刚体面板贴侧边
                                     // 全高, 设定面板对侧纵长窗不按顶缘收缩
-                                    if (fullLandscape()
-                                            && Prefs.homePos() == 0) {
+                                    // v102: 横屏一律左右分栏 (与存储方位
+                                    // 无关) —— 设定面板铺满左侧全高
+                                    if (inLandscape()) {
                                         sheet.resize(root.getHeight()
                                                 - t2 - dp(8));
                                         return;
@@ -1510,14 +1800,86 @@ public class PanelActivity extends Activity {
             }
             // v62: 精简网址 —— 剥追踪参数/尾斜杠后入库与抓取 (启动链同剥)
             s = AppRepo.stripTracking(s);
+            // v135: 识别网站本体 —— 从站内导入的深链 (带路径/参数) 归一到
+            // scheme://host 本体, 作为本体书签入库 (反馈 "识别不出本体,
+            // 未添加为本体书签"); 同站不同深链恒去重到同一本体项
+            s = AppRepo.siteOrigin(s);
             String name = AppRepo.defaultWebName(s);
             String key = "w:" + name.replace('|', '/') + "|" + s;
-            AppRepo.addItem(this, Prefs.curTab(), key,
+            // v135: 同站既有深链项归一为本体项 —— 旧版 (v134 及更早) 从站内
+            // 导入的深链项与本体项键不同, 会在列表里留下 深链+本体 两项;
+            // 现按 origin 匹配旧 w: 项并替换为本体键 (名称/描述随键迁移),
+            // 同站恒只留一项本体书签
+            int oldPage = -1;
+            String oldKey = null;
+            for (int p = 0; p < Prefs.pageCount(); p++) {
+                List<AppRepo.Item> its = AppRepo.pageItems(this, p,
+                        Prefs.matrixRows(), Prefs.matrixCols());
+                if (its == null) {
+                    continue;
+                }
+                for (AppRepo.Item it : its) {
+                    if (it == null || it.key == null
+                            || !it.key.startsWith("w:")) {
+                        continue;
+                    }
+                    String wu = AppRepo.webUrlOf(it);
+                    if (wu != null && s.equals(AppRepo.siteOrigin(wu))) {
+                        oldPage = p;
+                        oldKey = it.key;
+                        break;
+                    }
+                }
+                if (oldKey != null) {
+                    break;
+                }
+            }
+            if (oldKey != null && oldKey.equals(key)) {
+                // 本体项已在任一页: 不重复添加 (addItem 只按目标页去重)
+                Toast.makeText(this, LangKit.t("该网址已在列表中"),
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (oldKey != null
+                    && AppRepo.replaceItemKey(this, oldPage, oldKey, key)) {
+                AppRepo.invalidate();
+                panel.refreshModel();
+                Toast.makeText(this, LangKit.f("已导入到舷窗: {0}", name),
+                        Toast.LENGTH_SHORT).show();
+                AppRepo.fetchWebIdentityAsync(this, key, s, new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            panel.refreshModel();
+                        } catch (Throwable t) {
+                            // 不崩
+                        }
+                    }
+                });
+                return;
+            }
+            // v113: 页满自动顺延 (与添加窗口同规)
+            int dst = AppRepo.autoFlowPage(this, Prefs.curTab(),
                     Prefs.matrixRows(), Prefs.matrixCols());
+            boolean ok = AppRepo.addItem(this, dst, key,
+                    Prefs.matrixRows(), Prefs.matrixCols());
+            if (!ok) {
+                Toast.makeText(this, LangKit.t("该网址已在列表中"),
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
             AppRepo.invalidate();
             panel.refreshModel();
-            Toast.makeText(this, LangKit.f("已导入到舷窗: {0}", name),
-                    Toast.LENGTH_SHORT).show();
+            if (dst != Prefs.curTab()) {
+                Toast.makeText(this, LangKit.f("{0} 已满，已加入 {1}",
+                        Prefs.pageName(Prefs.curTab()),
+                        Prefs.pageName(dst)) + " · "
+                        + LangKit.f("已导入到舷窗: {0}", name),
+                        Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(this, LangKit.f("已导入到舷窗: {0}", name),
+                        Toast.LENGTH_SHORT).show();
+            }
             // v39: 后台抓取该网站 描述 (meta description, 无则 <title>)
             // + 图标 (页面 icon link -> /favicon.ico -> 谷歌 s2 镜像),
             // 描述显示在名称下; 落盘后自动刷新
@@ -1639,8 +2001,10 @@ public class PanelActivity extends Activity {
         }
     }
 
-    /** v81: 多候选列表 (图标+名) —— 选中后弹 全屏/小窗 打开方式 */
+    /** v81: 多候选列表 (图标+名) —— 选中后弹 全屏/小窗 打开方式;
+     *  v130: v129 双载 (标签检索复用) 随标签机制一并撤除, 合回单载 */
     private void showPickThenOpen(final ArrayList<AppRepo.Item> picks) {
+        String title = LangKit.t("在舷窗中找到多个同名项");
         try {
             final ArrayList<AppRepo.Item> show = new ArrayList<AppRepo.Item>();
             final ArrayList<String> names = new ArrayList<String>();
@@ -1657,7 +2021,7 @@ public class PanelActivity extends Activity {
             titleRow.setGravity(Gravity.CENTER_VERTICAL);
             titleRow.setPadding(dp(16), dp(10), dp(16), dp(4));
             TextView tv0 = new TextView(this);
-            tv0.setText(LangKit.t("在舷窗中找到多个同名项"));
+            tv0.setText(title);
             tv0.setTextSize(16);
             tv0.setSingleLine(true);
             tv0.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1819,7 +2183,13 @@ public class PanelActivity extends Activity {
                 ok = Freeform.open(this, it.pkg);
             }
             if (!ok) {
+                // v130: 兜底全屏启动 = 面板让位 (finish, 标准口径)
                 AppRepo.launchItem(this, it);
+                finishQuietly();
+            } else {
+                // v130: 小窗落定 → 面板退到后台而不销毁 (反馈 "不要模仿
+                // search evo, 全屏应用不应被 重载/缩放")
+                hideBehind();
             }
         } catch (Throwable t) {
             // 不崩
@@ -1860,6 +2230,8 @@ public class PanelActivity extends Activity {
             // 设定面板满宽显示在上层; 撤销 v59 贴边纵长窗在竖屏的应用 ——
             // 竖屏下纵长窗宽被旧面板宽钳小 = 排版挤压, 且面板不再沉底);
             // 横屏侧栏保留 v59 贴边纵长窗 (面板保持侧边居中, 不沉底)
+            // v118: 回退 v114 口径 —— 横屏开设定面板 = 主面板让位右缘 +
+            // 设定面板贴左纵长窗 (不再横竖屏同语沉底)
             panel.setSinkForSheet(sheetSinkMode());
             // v21: 设定面板开启时 "+" 不再从分页栏上层移到应用列表
             // (分页栏 "+" 原位保留, 不显示悬浮 "+")
@@ -1882,18 +2254,32 @@ public class PanelActivity extends Activity {
             }
         } else if (panelHidden) {
             avail = root.getHeight() - top - dp(8);
-        } else if (fullLandscape() && Prefs.homePos() == 0) {
-            // v89: 全屏横屏底部模式 = 刚体主面板贴侧边全高, 设定面板贴
-            // 对侧纵长窗纵向铺满 (不再按面板顶缘收缩)
-            avail = root.getHeight() - top - dp(8);
+        } else if (inLandscape()) {
+            // v59: 横屏侧栏 —— 设定面板贴应用列表侧边, 纵向铺满可用高
+            // (与侧边居中的应用栏并排, 不再只占列表上方)
+            // v102: 横屏一律左右分栏 (与存储方位无关) —— 主面板让位到
+            // 右缘, 设定面板铺满左侧全高 (旧式 主页=居下 时按面板顶缘
+            // 收缩, 与右缘主面板上下错位)
+            // v118: 回退 v114 口径 (撤 v117 横竖屏同语沉底)
+            // v119: 分流 —— 存储居左/右 (横条形态) = 上下叠置, 可用高
+            // 收到横条对侧 (横条贴顶 = 面板自顶收到横条上方, 横条贴底
+            // = 面板自底收到横条下方); 存储居下 (全高列) 保持铺满
+            // v120: 分流保留, 语义更新 —— 存储居左/右 = 横条沉底 (存储
+            // 方位侧 + 底缘), 设定面板满宽自顶收到横条上缘 (跟底栏同
+            // 构); 存储居下 = 全高列贴原侧, 面板铺满 (纵长窗贴列对侧)
+            // v122: 横屏两形态统一 —— 居左/右列 原地不动 + 设定面板对
+            // 侧纵长窗 (v114 左右分栏), 可用高恒铺满 (与 landBottom 同
+            // 式, stripSheetAvail 上下叠置口径随沉底一并退役)
+            // v123: 恢复 v119 分流 —— 存储居左/右 (横条形态) 上下叠置
+            // 可用高 (stripSheetAvail); 存储居下铺满
+            // v124: 曾改 主面板沉竖屏底缘全高列 (landBottom 同式)
+            // v125: 横屏统一铺满 —— 主面板 = 居左/右排版横条沿边沉向
+            // 竖屏底缘端 (撤列改排), 设定面板贴竖屏顶侧纵长窗, 纵向铺满
+            avail = Math.max(dp(180), root.getHeight() - top - dp(8));
         } else if (Prefs.homePos() == 0) {
             // 底部模式: 设定面板只占主面板之上, 不覆盖主面板
             // v53: 顶缘从布局参数推算 (面板刚展开/重排时 getTop 过期)
             avail = Math.max(dp(220), panelTopEstimate() - top - dp(8));
-        } else if (inLandscape()) {
-            // v59: 横屏侧栏 —— 设定面板贴应用列表侧边, 纵向铺满可用高
-            // (与侧边居中的应用栏并排, 不再只占列表上方)
-            avail = Math.max(dp(180), root.getHeight() - top - dp(8));
         } else {
             // v60: 竖屏侧栏回 v38/v52 —— 设定面板在 沉底面板 之上 (红框
             // 区) 满宽上层显示; 顶缘按布局参数推算 (sink=BOTTOM → 沉底位)
@@ -1906,11 +2292,15 @@ public class PanelActivity extends Activity {
         if (Prefs.engineMode() == 1 && !fullLandscape()) {
             sheet.resizeToContent(wheelSheetAvail());
         }
-        applySheetWidth();
         panel.setEditMode(true);
         // v52: 打开时按方位对齐沉底位 (v60: 轮盘引擎 + 竖屏侧栏沉底;
         // 横屏侧栏保留 v59 不沉底贴边纵长窗)
         panel.setSinkForSheet(sheetSinkMode());
+        // v125: 开设定面板 sink 置位 (主面板沿边沉底) 后再贴 设定面
+        // 板纵长窗宽 (按横条长; 竖屏顶侧对侧), 再 post 一帧布局落定
+        // 后重贴兜底
+        applySheetWidth();
+        relayoutSheetAfterDock();
         // v40: 轮盘引擎下打开设定面板 —— 轮盘沉到设定面板下方 (不再整屏
         // 铺开被面板盖住上半圈); 关闭设定面板由 onSheetClosed 复位
         try {
@@ -1943,9 +2333,6 @@ public class PanelActivity extends Activity {
         } catch (Throwable tW) {
             // 不崩
         }
-        // v21: 侧栏/轮盘设定面板都不再显示悬浮 "+" (轮盘模式下它曾落到
-        // 屏幕右上角; 侧栏模式下它曾从分页栏上层移到应用列表)
-        showFloatPlus(false);
         // v52: 面板顶缘可能尚未布局完成 (编辑态增高/引擎往返/方位切换)
         // —— 布局后按实际顶缘重算设定面板高度 (底部/侧栏同一口径)
         resizeSheetForPanelTop();
@@ -2000,7 +2387,29 @@ public class PanelActivity extends Activity {
     }
 
     /** 设定面板宽度/贴边: 底部 = 全宽; v59: 侧栏 = 贴应用列表侧边的
-     *  纵长窗 (面板保持侧边居中, 设定面板占其余宽度, 不再满宽盖列表) */
+     *  纵长窗 (面板保持侧边居中, 设定面板占其余宽度, 不再满宽盖列表).
+     *  v118: 回退 v114 口径 —— 横屏恢复 左右分栏 (主面板让位右缘,
+     *  设定面板贴左纵长窗), 竖屏仍 满宽上层 (轮盘引擎横屏分支不变)
+     *  v119: 横屏分流 —— 存储居左/右 (横条形态) 改 上下叠置 (反馈
+     *  "打开设定面板应该跟竖屏一样显示在两侧，不应该显示在中部"):
+     *  主面板横条恒贴原物理边 (dock 同步), 设定面板满宽贴对侧
+     *  (横条贴顶 = 面板贴底, 横条贴底 = 面板贴顶), 与竖屏 沉底横条+
+     *  满宽面板 同构; 存储居下 (横屏侧栏全高列 landBottom) 仍 左右
+     *  分栏 (左纵长窗, v114 口径)
+     *  v120: 按反馈 "退回到v114版本…改成跟底栏一样的打开设定面板只
+     *  沉底，不居中" + "横屏时是主页面板居于左侧，不是设定面板" ——
+     *  存储居左/右 (横条形态) = 横条沉入屏幕底缘、贴存储方位侧
+     *  (dock 同步), 设定面板满宽收在其上方 (TOP 拼接, 与竖屏 沉底
+     *  底栏 + 满宽设定面板 同构); 存储居下 (landBottom 全高列) = 列
+     *  恒贴旋转方向原侧 (dock 已撤让位横跳), 设定面板纵长窗改贴 列
+     *  对侧 (列贴右 = 面板贴左, 列贴左 = 面板贴右, 撤 v114 恒贴左)
+     *  v124: 曾改 横屏统一 纵长窗贴列对侧 (主面板沉竖屏底缘全高列)
+     *  v125: 按反馈 "打开设定面板应该是居左/右排版，不是底栏排版" ——
+     *  居左/右存储 开面板 主面板保持 居左/右排版横条 沿原物理边滑向
+     *  竖屏底缘端 (撤 landBottom 列改排, dock 同步), 设定面板贴 竖屏
+     *  顶侧纵长窗 (与沉底端对侧: 逆时针窗贴左/顺时针窗贴右, 全高铺
+     *  满, 窗宽 = 全宽 - 横条长 - 20dp); 竖屏 (底栏满宽贴底 / 侧栏
+     *  沉底满宽上层) 口径不变 */
     private void applySheetWidth() {
         try {
             // v93: 横屏轮盘+设定面板 = 回到 v72/v86 排版 —— 轮盘贴右
@@ -2014,13 +2423,17 @@ public class PanelActivity extends Activity {
                 sheet.setSheetWidth(sheetW, Gravity.START, gap, gap);
                 return;
             }
-            if (Prefs.homePos() != 0 && inLandscape()) {
-                // v59/v60: 横屏侧栏 = 贴应用列表对侧的纵长窗
-                int w = getResources().getDisplayMetrics().widthPixels;
+            if (inLandscape()) {
+                // v125: 横屏统一 纵长窗贴 竖屏顶侧 —— 主面板 (居左/右
+                // 排版横条, dock 同步: 开面板沿原物理边滑向竖屏底缘端,
+                // 撤 v124 landBottom 列改排) 在对侧, 设定面板贴竖屏顶
+                // 侧 (逆时针贴左/顺时针贴右); 窗宽按主面板 lp 宽 (横条
+                // 长) 取, 与沉底端留 20dp 缝
                 // v60: 面板宽优先取 布局参数宽 (dock 同帧已写, 恒新于实测
                 // 宽 —— 底部→侧栏 切换瞬间实测宽还是底部满宽旧值, 纵长窗
                 // 宽 = max(220dp, 全宽-满宽-20) 被钳到下限 = 排版挤压);
                 // lp 非定宽再回落实测宽, 仍无则 窄条+网格 估算宽 (32% 屏宽)
+                int w = getResources().getDisplayMetrics().widthPixels;
                 int panelW = -1;
                 ViewGroup.LayoutParams vlp = panel.getLayoutParams();
                 if (vlp instanceof FrameLayout.LayoutParams) {
@@ -2035,89 +2448,15 @@ public class PanelActivity extends Activity {
                 }
                 int gap = dp(10);
                 int sheetW = Math.max(dp(300), w - panelW - gap * 2);
-                // 面板居左 = 设定面板贴右 (END); 面板居右 = 贴左 (START)
-                int g = Prefs.homePos() == 1 ? Gravity.END : Gravity.START;
-                sheet.setSheetWidth(sheetW, g,
-                        g == Gravity.START ? gap : 0,
-                        g == Gravity.END ? gap : 0);
-            } else if (fullLandscape() && Prefs.homePos() == 0) {
-                // v89: 全屏横屏底部模式 = 主面板刚体贴左/右全高 —— 设定
-                // 面板贴对侧纵长窗 (宽 = 全宽 - 面板厚 - 间距)
-                int w = getResources().getDisplayMetrics().widthPixels;
-                int thick = panel.getLayoutParams() != null
-                        && panel.getLayoutParams().height > 0
-                        ? panel.getLayoutParams().height
-                        : Math.round(w * 0.4f);
-                int sheetW = Math.max(dp(300), w - thick - dp(20));
-                int g = panel.displayRotation() == 1
-                        ? Gravity.START : Gravity.END;
-                sheet.setSheetWidth(sheetW, g,
-                        g == Gravity.START ? dp(8) : 0,
-                        g == Gravity.END ? dp(8) : 0);
+                boolean colRight = panel.displayRotation() == 1;
+                sheet.setSheetWidth(sheetW,
+                        colRight ? Gravity.START : Gravity.END,
+                        colRight ? gap : 0, colRight ? 0 : gap);
             } else {
                 // 底部 = 满宽; v60: 竖屏侧栏回 v38/v52 = 满宽上层
-                // (沉底面板之上), 不再竖屏贴边纵长窗
+                // (沉底面板之上)
                 sheet.setSheetWidth(ViewGroup.LayoutParams.MATCH_PARENT,
                         Gravity.CENTER_HORIZONTAL, 0, 0);
-            }
-        } catch (Throwable t) {
-            // 不崩
-        }
-    }
-
-    /** 悬浮 "+" (侧栏设定面板开启时, 面板右上角黄区) */
-    private void showFloatPlus(boolean show) {
-        try {
-            if (show) {
-                if (floatPlus == null) {
-                    floatPlus = Widgets.text(this, "+", 24, Color.WHITE, true);
-                    floatPlus.setGravity(Gravity.CENTER);
-                    floatPlus.setTextSize(26);
-                    android.graphics.drawable.GradientDrawable g =
-                            new android.graphics.drawable.GradientDrawable();
-                    g.setColor(0xFF3F86D6);
-                    g.setCornerRadius(dp(23));
-                    floatPlus.setBackground(g);
-                    floatPlus.setElevation(dp(24));
-                    floatPlus.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            openAddPanel(Prefs.curTab());
-                        }
-                    });
-                    rotWrap.addView(floatPlus, new FrameLayout.LayoutParams(
-                            dp(46), dp(46), Gravity.TOP | Gravity.LEFT));
-                }
-                floatPlus.setVisibility(View.VISIBLE);
-                floatPlus.bringToFront();
-                root.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            int x;
-                            if (Prefs.homePos() == 1) {
-                                x = panel.getRight() + dp(8);
-                            } else {
-                                x = panel.getLeft() - dp(54);
-                            }
-                            // v89: 坐标系 = 旋转包装层 (竖屏语义) —— 钳制
-                            // 基准同步换为包装层布局宽 (面板竖屏语义宽)
-                            int semW = panel.getLayoutParams() != null
-                                    && panel.getLayoutParams().width > 0
-                                    ? panel.getLayoutParams().width
-                                    : rotWrap.getWidth();
-                            x = Math.max(0, Math.min(semW - dp(46), x));
-                            int y = Math.max(dp(4), panel.getTop() + dp(8));
-                            floatPlus.setX(x);
-                            floatPlus.setY(y);
-                            floatPlus.bringToFront();
-                        } catch (Throwable t) {
-                            // 不崩
-                        }
-                    }
-                });
-            } else if (floatPlus != null) {
-                floatPlus.setVisibility(View.GONE);
             }
         } catch (Throwable t) {
             // 不崩
@@ -2163,7 +2502,6 @@ public class PanelActivity extends Activity {
         try {
             panel.setFloating(false);
             applyFloatingWindow();
-            showFloatPlus(false);
         } catch (Throwable t) {
             // 不崩
         }
@@ -2232,7 +2570,11 @@ public class PanelActivity extends Activity {
         // 侧栏模式: 添加窗口贴窄条旁变窄, 不遮挡分页栏 (v13)
         // v59: 横屏再钳到竖长列宽 (与 AddPanel 竖长窗同宽, 不再横宽扁窗)
         try {
-            if (Prefs.homePos() != 0) {
+            // v99: 生效方位判定 (横屏互换出侧栏时同样收窄竖长列)
+            // v123: 恢复 v99/v120 口径 (居左/右横屏互换出底部横条, 撤
+            // v121 的列对侧收窄; 居下横屏 = landBottom 全高列 互换出
+            // 侧栏 → 收窄贴对侧)
+            if (Prefs.effHomePos() != 0) {
                 android.util.DisplayMetrics dmA = getResources()
                         .getDisplayMetrics();
                 int w = dmA.widthPixels;
@@ -2245,7 +2587,8 @@ public class PanelActivity extends Activity {
                                     Math.round(dmA.heightPixels * 0.58f)));
                 }
                 addPanel.setSheetSide(sheetW,
-                        Prefs.homePos() == 1 ? Gravity.END : Gravity.START, gap);
+                        Prefs.effHomePos() == 1 ? Gravity.END : Gravity.START,
+                        gap);
             }
         } catch (Throwable t) {
             // 不崩
@@ -2279,14 +2622,6 @@ public class PanelActivity extends Activity {
             // 已移除
         }
         addPanel = null;
-        // 添加窗口关闭: 侧栏设定面板仍开着时恢复悬浮 "+"
-        try {
-            if (sheet != null && sheet.isOpen() && Prefs.homePos() != 0) {
-                showFloatPlus(true);
-            }
-        } catch (Throwable t) {
-            // 不崩
-        }
     }
 
     @Override
@@ -2365,12 +2700,51 @@ public class PanelActivity extends Activity {
     }
 
     /** 小窗启动挂钩 (AppGridView.launch 的 freeform 分支调用; v59 起仅
-     *  保留调用点, 不再挂起任何断言) */
+     *  保留调用点, 不再挂起任何断言)。
+     *  v112/v113: 曾记下首个小窗应用供 再长按进入分屏 (tryLaunchSplit);
+     *  v114: 按反馈 取消分屏模式, 记忆链整体撤除, 本方法回归纯挂钩 ——
+     *  仅声明 小窗作用域 (手势让位) + 重申沉浸, 长按恒开标准小窗。 */
     public void noteFreeformLaunch() {
         // v59: 小窗优先 —— 不再自动拉回面板
         // v62: 小窗开启期间让出 屏幕左/右缘 手势区 (划动作用域恒小窗)
         ffScope = true;
         applyGestureScope();
+        // v102: 小窗启动后重申沉浸 (延时多次) —— ROM 在小窗出现时把系统栏
+        // 随焦点窗口重新显示, 面板顶缘被顶下一条状态栏高 (观感 "横屏开
+        // 小窗下拉状态栏"); 立即/延时重申隐藏, 状态栏收回后窗口框架
+        // 不再下移 (配合 fit-insets 置零)
+        // v118: 重申链改按朝向分流 —— 横屏不再触状态栏 (只隐导航栏;
+        // 取消横屏隐藏状态栏设定, 反馈 "打开小窗会退出面板"), 争抢消除
+        reassertImmersiveAfterFreeform();
+    }
+
+    /** v102: 小窗启动后重申沉浸隐藏系统栏 (0/200/600/1200ms 四次;
+     *  v117 延时加密 2500/4000ms; v118 横屏仅重申导航栏 —— 状态栏
+     *  不再请求隐藏; v127 撤 v117 延时加密 回 0/200/600/1200ms ——
+     *  v117 小窗链两项调整随 "小窗会退出问题出自v117" 一并回退,
+     *  1.2s 后不再打扰小窗窗口的焦点/系统栏) */
+    private void reassertImmersiveAfterFreeform() {
+        try {
+            hideSystemBars();
+            if (root == null) {
+                return;
+            }
+            int[] delays = {200, 600, 1200};
+            for (int d : delays) {
+                root.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            hideSystemBars();
+                        } catch (Throwable t) {
+                            // 不崩
+                        }
+                    }
+                }, d);
+            }
+        } catch (Throwable t) {
+            // 不崩
+        }
     }
 
     @Override
@@ -2478,6 +2852,24 @@ public class PanelActivity extends Activity {
         }
         backCb = null;
         super.onDestroy();
+    }
+
+    /**
+     * v130: 小窗启动后 面板退到后台而不销毁 —— v129 的 finishQuietly 在
+     * 小窗落定的同一事务里移除面板任务, 桌面式窗口管理的 ROM 会因任务
+     * 移除触发重排, 背后全屏应用被 重新加载/缩放 (反馈 "不要模仿
+     * search evo, search evo 在全屏应用打开小窗同样会使全屏应用重新
+     * 加载，并使全屏应用缩放")。moveTaskToBack = 面板离开屏幕而任务
+     * 保留 (与 ROM 小窗切换把面板压入后台同路径, v59 起面板本就不再
+     * 抢回前台), 全屏应用保持不重载不缩放; 面板经 悬浮胶囊/助手/磁贴
+     * 唤回原实例 (onNewIntent)。
+     */
+    public void hideBehind() {
+        try {
+            moveTaskToBack(true);
+        } catch (Throwable t) {
+            // 不崩 —— 面板驻留原位 (不 finish, 免触发任务移除重排)
+        }
     }
 
     public void finishQuietly() {
@@ -2642,7 +3034,13 @@ public class PanelActivity extends Activity {
                     Toast.makeText(this, LangKit.t("图片无法读取"), Toast.LENGTH_SHORT).show();
                     return;
                 }
-                java.io.File f = new java.io.File(getFilesDir(), "solid_bg.png");
+                // v98: 自设底图改唯一文件名 (solid_bg_<时间戳>.png) ——
+                // 旧口径恒写 solid_bg.png 覆写, 路径不变 → loadSolidBitmap
+                // 路径缓存命中旧图, 多次自设 主页面板背景图不改变 (反馈);
+                // 路径变更后缓存自然失效, 新图立即生效; 旧文件由
+                // PanelApp 启动清理回收
+                java.io.File f = new java.io.File(getFilesDir(),
+                        "solid_bg_" + System.currentTimeMillis() + ".png");
                 java.io.OutputStream os = new java.io.FileOutputStream(f);
                 byte[] buf = new byte[8192];
                 int n;
@@ -2921,6 +3319,12 @@ public class PanelActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // v115: 旋转后重隐系统栏 —— 部分 ROM 旋转时把系统栏重新显示
+        // (反馈 "横屏打开小窗会拉起状态栏", 横屏面板状态下状态栏也可见);
+        // 旋转不发焦点变化回调, 需在此重申沉浸
+        // v118: 横屏不再隐藏状态栏 (取消横屏隐藏状态栏设定), 重申仅
+        // 竖屏触状态栏; 导航栏横竖屏均随 hideSystemBars 口径
+        hideSystemBars();
         // v42: 取消竖屏锁定 —— 横屏打开舷窗不再把整屏转为竖排; 旋转后按新
         // 尺寸重排 (configChanges 已声明 orientation, 不重建 Activity);
         // uiMode 变化同样重排
@@ -2929,6 +3333,9 @@ public class PanelActivity extends Activity {
         // 落定后回读新高度强制重排 (修 竖屏侧栏切横屏 分页栏下部显示不全)
         panel.setRootHeight(root.getHeight() - root.getPaddingTop());
         panel.requestRelayout();
+        // v99: 小窗整体回退 v97 口径 —— 旋转不再重发边界, 任何时刻都
+        // 不因旋转自动拉起小窗 (反馈 "横屏下会自动打开小窗, 小窗回退到
+        // 之前版本"); Freeform.lastFreeformIntent 一并退役
         if (sheet.isOpen()) {
             openSettings();
         }

@@ -12,10 +12,22 @@ import java.util.HashMap;
 /**
  * 字体应用 (v20 自设字体累加制): 系统/黑体/宋体/等宽 + 多款自设字体。
  * - 每次导入都追加为独立选项 (以字体文件名显示), 不再替换第一次导入的字体;
- * - 索引语义: 0系统 1黑体 2宋体 3等宽 4+i = 第 i 款自设字体;
+ * - 索引语义: 0系统 1黑体 2宋体 3等宽 4+i = 第 i 款自设字体
+ *   (四预设均为 Android 平台内置字族名映射 —— sans-serif / serif /
+ *   monospace, APK 只存字族名字符串零包体; v108 曾以内置楷体占用索引 3,
+ *   v109 按 "字体超过 1MB 就取消该字体预设" 规则取消后索引 3 空置,
+ *   v110 按反馈恢复等宽归位索引 3 —— 旧档存 3 的直接落等宽渲染,
+ *   备份/恢复与 文本前景 存档无需迁移, 自设字体仍从 4 起);
  * - typeface(idx) 供全局字体与 "文本前景" 共用; applyTree 遍历整棵视图树。
  */
 public final class FontKit {
+
+    /**
+     * v135: 每项独立字体的锁定标记 —— applyTree 整树覆盖当前字体时跳过
+     * 带此标记的 TextView (字体属各字体名按各自字体渲染, 面板刷新不再
+     * 闪变)。
+     */
+    public static final Object FACE_LOCK = new Object();
 
     private static final HashMap<String, Typeface> FILE_CACHE =
             new HashMap<String, Typeface>();
@@ -64,6 +76,9 @@ public final class FontKit {
             case 2:
                 return Typeface.create("serif", Typeface.NORMAL);
             case 3:
+                // v110: 等宽归位索引 3 (v107 原语义; 内置字族 monospace
+                // 映射, 零包体) —— v108 曾被内置楷体占用, v109 取消楷体后
+                // 空置, 本版恢复
                 return Typeface.create("monospace", Typeface.NORMAL);
             default:
                 if (idx >= 4) {
@@ -107,7 +122,13 @@ public final class FontKit {
     private static void walk(View v, Typeface tf) {
         if (v instanceof TextView) {
             try {
-                ((TextView) v).setTypeface(tf);
+                // v135: 带字体锁的 TextView (字体属各字体名按各自字体渲染)
+                // 不被整树覆盖为当前字体 —— 否则每次面板刷新 (applyTree)
+                // 先把 宋体/黑体 等名抹成当前字体, post 再贴回, 肉眼可见
+                // "宋体每次刷新会变" 的闪变 (反馈)
+                if (v.getTag() != FACE_LOCK) {
+                    ((TextView) v).setTypeface(tf);
+                }
             } catch (Throwable t) {
                 // 不崩
             }

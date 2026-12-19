@@ -100,10 +100,6 @@ public final class LangKit {
         m("繁项", "詳細", "Advanced");
         m("引擎", "エンジン", "Engine");
         m("面板", "パネル", "Panel");
-        m("面板视图", "パネルビュー", "Panel view");
-        m("轮盘视图 (主页面板已切换)",
-                "ルーレットビュー（ホームパネル切替済み）",
-                "Wheel view (home panel switched)");
         m("图标", "アイコン", "Icon");
         m("前景", "前景", "Foreground");
         m("名称", "名前", "Name");
@@ -156,14 +152,14 @@ public final class LangKit {
 
         // ---------- 形状 18 式 ----------
         m("圆盘", "円盤", "Disc");
-        m("月门", "月門", "Moon gate");
+        m("月门", "月門", "Moon");
         m("圭锥", "圭錐", "Cone");
         m("卷轴", "巻物", "Scroll");
         m("星辰", "星辰", "Star");
         m("香菱", "菱", "Gourd");
         m("珑方", "珑方", "Lobed");
-        m("蜂巢", "ハニカム", "Honeycomb");
-        m("四瓣", "四弁", "Quatrefoil");
+        m("蜂巢", "ハニカム", "Comb");
+        m("四瓣", "四弁", "Quatre");
         m("千瓣", "千弁", "Petals");
         m("云朵", "雲", "Cloud");
         m("桃符", "桃符", "Charm");
@@ -171,23 +167,22 @@ public final class LangKit {
         m("纸鸢", "凧", "Kite");
         m("折扇", "扇子", "Fan");
         m("灯笼", "提灯", "Lantern");
-        m("瓦当", "瓦当", "Eave tile");
         m("拼图", "ジグソー", "Jigsaw");
 
         // ---------- 纹路 14 式 ----------
         m("无", "無", "None");
-        m("云雷", "雲雷", "Cloud-thunder");
-        m("祥云", "祥雲", "Auspicious");
-        m("蟠螭", "蟠螭", "Pan-chi");
+        m("云雷", "雲雷", "Thunder");
+        m("祥云", "祥雲", "Cloud");
+        m("蟠螭", "蟠螭", "Chi");
         m("环带", "環帯", "Band");
         m("蒲", "蒲", "Rush");
         m("象", "象", "Elephant");
-        m("蟠虺", "蟠虺", "Pan-hui");
+        m("蟠虺", "蟠虺", "Hui");
         m("凤鸟", "鳳鳥", "Phoenix");
         m("饕殄", "饕餮", "Taotie");
         m("垂鳞", "垂鱗", "Scale");
         m("席", "席", "Mat");
-        m("夔龙", "夔龍", "Kui-dragon");
+        m("夔龙", "夔龍", "Kui");
         m("曲水", "曲水", "Ripple");
 
         // ---------- 风格 10 式 ----------
@@ -215,25 +210,23 @@ public final class LangKit {
         m("芦苇", "葦", "Reeds");
 
         // ---------- 音效 9 式 ----------
-        m("翻阅书卷", "書巻をめくる", "Page turn");
-        m("轱辘滚滚", "車輪ころころ", "Wheel roll");
-        m("竹林轻拂", "竹林そよ風", "Bamboo breeze");
-        m("风落山谷", "谷渡る風", "Valley wind");
+        m("翻阅书卷", "書巻をめくる", "Page");
+        m("轱辘滚滚", "車輪ころころ", "Roll");
+        m("竹林轻拂", "竹林そよ風", "Breeze");
+        m("风落山谷", "谷渡る風", "Valley");
         m("鸟鸣啾啾", "鳥のさえずり", "Birdsong");
-        m("水止波平", "水静かに波立たず", "Still water");
-        m("鲸落", "鯨落ち", "Whale fall");
-        m("泉滴石上", "泉石を滴る", "Spring drip");
+        m("水止波平", "水静かに波立たず", "Still");
+        m("鲸落", "鯨落ち", "Whale");
+        m("泉滴石上", "泉石を滴る", "Drip");
         m("水花", "水飛沫", "Splash");
 
         // ---------- 四象 (v77: 替代七曜) ----------
-        m("朱雀", "朱雀", "Vermilion Bird");
-        m("玄武", "玄武", "Black Tortoise");
-        m("青龙", "青龍", "Azure Dragon");
-        m("白虎", "白虎", "White Tiger");
+        m("朱雀", "朱雀", "Vermilion");
+        m("玄武", "玄武", "Tortoise");
+        m("青龙", "青龍", "Azure");
+        m("白虎", "白虎", "Tiger");
         m("应用详情", "アプリ情報", "App details");
         m("无法打开应用详情", "アプリ情報を開けません", "Can't open details");
-        m("点页签胶囊或笔可改名 / 页色", "タブか筆で改名・色変更",
-                "Tap a tab or the pen to rename / recolor");
 
         // ---------- 方位 (地图底图锚点) ----------
         m("东", "東", "E");
@@ -488,7 +481,12 @@ public final class LangKit {
         m("行", "行", "Row");
         m("列", "列", "Col");
         m("项", "件", "Item");
-        m("页", "ページ", "Page");
+        // v104: 行列属「页」—— 中文恢复单名「页」(v103 曾为日语 ペ 另立
+        // 专用键 页(行列), 连带中文显示变 "页(行列)", 反馈 "应该恢复
+        // '页'单名称"); 现归并单条: 中文 页 / 日文 ペ / 英文 Page。
+        // 旧存档默认名 ページN 的识别由 Prefs.isDefaultPageName 的旧
+        // 前缀分支兜住 (v76 口径不回退)。
+        m("页", "ペ", "Page");
         m("刻", "目盛", "Tick");
         m("深", "深", "deep");
         m("浅", "浅", "light");
@@ -508,9 +506,6 @@ public final class LangKit {
                 "表示済み {0} / 計 {1} 枚・上へスワイプかタップで続き",
                 "Shown {0} of {1} · swipe up or tap for more");
         m("已显示全部 {0} 枚", "すべて表示済み {0} 枚", "Shown all {0}");
-        m("挼一下: 拖拽方块可拉伸各块间距, 连线随之变形",
-                "つまみ調整：ブロックをドラッグで間隔を伸縮、接続線が追従",
-                "Nudge: drag blocks to stretch spacing; links follow");
         m("未命名项", "無名項目", "Unnamed item");
         m("档内无页项组", "アーカイブにページ項目グループなし",
                 "No item groups in archive");
@@ -645,6 +640,67 @@ public final class LangKit {
         m("应用文本与网址描述语言 · 界面/描述随所选语言",
                 "アプリ本文とサイト説明の言語・選択に追従",
                 "App & description language · UI and descriptions follow");
+
+        // ---------- v112 说明属 (手势文档) + 分屏提示 ----------
+        m("说明", "説明", "Help");
+        m("操作说明", "操作説明", "How to use");
+        m("完整说明", "詳細説明", "Full guide");
+        m("点按任一行查看详细说明", "行をタップすると詳細説明を表示します",
+                "Tap a row for details");
+        m("点击", "タップ", "Tap");
+        m("长按", "長押し", "Long press");
+        m("划动", "スワイプ", "Swipe");
+        m("打开应用；编辑态下弹出选项", "アプリを開く／編集モードではオプションを表示",
+                "Open app; options in edit mode");
+        // 长按速览行文案 (v115 拖拽并入长按; 小窗打开 复用 v81 词条)
+        m("小窗打开；编辑态拖动", "小窓で開く／編集モードでドラッグ",
+                "Open in small window; drag in edit mode");
+        m("分页栏划动开两窗口；列表滚动",
+                "ページバーのスワイプで2つのウィンドウを開く／一覧スクロール",
+                "Swipe the page bar for two windows; scroll the list");
+        m("平时：单击图标打开应用、网页或快捷方式（全屏）。",
+                "通常：アイコンをタップするとアプリ・ウェブ・ショートカットを全画面で開きます。",
+                "Normally: tap an icon to open an app, web page or shortcut (full screen).");
+        m("编辑态：单击图标弹出选项窗口（改名、换图标、调整前景、添加描述、从列表移除等）。",
+                "編集モード：アイコンをタップするとオプション画面を表示します（名前変更、アイコン変更、前景調整、説明追加、リストから削除など）。",
+                "Edit mode: tap an icon to open its options (rename, change icon, adjust foreground, add description, remove from list, etc.).");
+        m("平时：长按图标，图标先左右轻晃，随后以小窗打开。",
+                "通常：アイコンを長押しすると、軽く揺れた後、小窓で開きます。",
+                "Normally: long-press an icon; it sways gently, then opens in a small window.");
+        m("编辑态：长按图标后拖动，可在页内排序；拖到分页栏的其它页签上可跨页移动。",
+                "編集モード：アイコンを長押ししてドラッグすると、ページ内で並べ替えできます。ページバーの別のタブへドラッグするとページ間を移動できます。",
+                "Edit mode: long-press and drag an icon to reorder within a page; drop it on another tab in the page bar to move it across pages.");
+        m("分页栏（编辑态）：长按页签拖动，可调整页序。",
+                "ページバー（編集モード）：タブを長押ししてドラッグすると、ページ順を変更できます。",
+                "Page bar (edit mode): long-press and drag a tab to reorder pages.");
+        m("应用列表：上下划动滚动查看本页全部应用。",
+                "アプリ一覧：上下にスワイプしてこのページのアプリをすべて表示します。",
+                "App list: swipe up or down to scroll through all apps on this page.");
+
+        // ---------- v115 说明属可视化交互 + 主题属分页栏 ----------
+        // ("分页栏" 独立词条已随 v116 主题属去标签撤除; 字样仍存在于
+        //  速览行 "分页栏划动开两窗口" 等词条)
+        m("单击图标：打开应用", "アイコンをタップ：アプリを開く",
+                "Tap an icon: open the app");
+        m("编辑态：单击图标弹出选项", "編集モード：タップでオプション表示",
+                "Edit mode: tap for options");
+        m("长按图标：小窗打开", "アイコンを長押し：小窓で開く",
+                "Long-press an icon: small window");
+        // ("面板保持开启" 词条随 v131 说明属长按演示页删行撤除 —— v130
+        //  起长按小窗后 面板退到后台而不保持开启, 标注已不成立)
+        m("编辑态：长按拖动排序、跨页移动",
+                "編集モード：長押しドラッグで並べ替え・ページ移動",
+                "Edit mode: long-press and drag to reorder or move across pages");
+        m("沿分页栏划动：打开设定面板/添加快捷方式面板",
+                "ページバーをスワイプ：設定パネル/ショートカット追加パネルを開く",
+                "Swipe along the page bar: open the settings or add-shortcut panel");
+        m("应用列表：上下划动滚动", "アプリ一覧：上下にスワイプ",
+                "App list: swipe up or down to scroll");
+        m("操作说明 · {0}", "操作説明 · {0}", "How to use · {0}");
+
+        // ---------- v113 页满自动顺延 (v114: 桌面快捷方式词条已随功能撤除) ----------
+        m("{0} 已满，已加入 {1}", "{0} が満杯のため {1} に追加しました",
+                "{0} is full; added to {1}");
     }
 
     /** 当前语言档 (0 中文 / 1 日文 / 2 英文; 繁项·翻译属) */

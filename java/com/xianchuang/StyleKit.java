@@ -23,12 +23,34 @@ import java.util.HashMap;
 
 /**
  * 图标样式引擎 (舷窗 移植 v85 IconStyle 渲染管线, 零依赖):
- * - 形状 18 式 (v64 移除 枕风): 圆盘/月门/圭锥/卷轴/星辰/香菱/珑方/蜂巢/
- *   四瓣/千瓣/云朵/桃符/浮梦/纸鸢/折扇/灯笼/瓦当/拼图 (包围盒归一满幅居中);
+ * - 形状 17 式 (v98 移除 瓦当, v64 移除 枕风): 圆盘/月门/圭锥/卷轴/星辰/香菱/珑方/蜂巢/
+ *   四瓣/千瓣/云朵/桃符/浮梦/纸鸢/折扇/灯笼/拼图 (包围盒归一满幅居中);
  * - 风格 9 式: 扁平/描边/雕刻/玻璃/霓虹/像素/颗粒/手绘/雾凇
  *   (玻璃 = 玻璃底 + 烟雾涡纹 + 白高光双圈 + 通透蒙版层);
  * - 纹路 12 式: 形状内雕纹 (单元笔路平铺, 由 TextureKit 提供单元);
  * - 入口 transformSquare: 形状蒙形 -> 风格 -> 纹路 -> 形状收边 (零溢出)。
+ * - v111: ①风格层字形提取改用 fillSquare 放大后的本体 (修 "风格切换
+ *   雕刻/琉璃/霓虹/手绘 前景变小" —— 此前四式从原始 sq 提取字形,
+ *   不随蒙形放大, 蒙形后前景恒比扁平小一圈); ②圭锥/星辰 内容锚点
+ *   (shapeAnchorDyFrac/anchorDown): 本体与字形按形状面积质心居中
+ *   (圭锥 v131 锥形 质心 ≈0.612s / 星辰 ≈0.528s), 顶带以本体首行 clamp 延展
+ *   补满不镂空 (修 "形状切换圭锥、星辰 前景往上偏移, 形状中点与
+ *   前景中点位置对不上")。
+ * - v132: ①圭锥 撤 v129 顶尖圆珠 (纯锥露尖); ②折扇+琉璃 撤外层大
+ *   轮廓 (fillSquare 扁宽本体 k<=1 原样返回不再缩放居中下移 +
+ *   glassStyle 折扇不画 ⑤/⑤b 折射环 —— 玻璃只在 骨缝/轴心)。
+ * - v133: 折扇+琉璃 整链回退 v128 (反馈 "琉璃折扇回退v128版本") ——
+ *   v129 玻璃叠前景 / v130 实心扇面裁形+终局蒙形+变体缓存 /
+ *   v131 punchFanGlass 反乘挖除 / v132 fillSquare k<=1 + 折扇撤环,
+ *   全部撤净恢复 v103~v128 原口径; 圭锥锥形 (v131/v132, 无珠) 不变。
+ * - v134: ①圭锥 锥腹改 瓜子样凸收 (v131 收颈在缩图后仍读作顶尖圆珠,
+ *   反馈 "扁平、描边、霓虹、像素、颗粒 还有圆珠 (顶部应该全部统一
+ *   瓜子样)"), 锚点 0.112 -> 0.091; ②纹路层 裁形/避让 全像素级
+ *   (撤 clipPath/DST_OUT —— v133 真机 Matrix/EvenOdd/多子路路径
+ *   裁成空: 香菱/桃符/纸鸢/折扇/灯笼 纹路全灭, 常规路径弧缘
+ *   Region 近似外扩: 圭锥纹路溢出观感); ③两弹窗果冻入场 /
+ *   ④横屏明度属两杆改纵向 / ⑤说明属 点击/长按/划动 栏名改图标
+ *   / ⑥字体属字体名按各自字体渲染 (见 SettingsSheet/BaseMapDrawable)。
  */
 public final class StyleKit {
 
@@ -61,6 +83,36 @@ public final class StyleKit {
     /* ---------------- 入口 ---------------- */
 
     /**
+     * 前景底板 (v135): 页色满幅方图走 风格/纹路 全管线 (transformSquare),
+     * 返回已按形状裁形并带纹路的底板 —— 供 前景合成链 (shapedForApp 前景
+     * 分支 / foregroundDrawable / letterBitmapShaped / webPlateIcon /
+     * webBitmap) 垫在字形/图标之下。
+     *
+     * 反馈 "香菱、桃符、纸鸢、折扇、灯笼纹路不渲染": 前景合成链此前恒画
+     * 纯页色底板 (clipPath + drawColor), 纹路管线整段被绕过 —— 与形状无关
+     * (五形状只是用户试到的形状), 前景图标全形状无纹路。现底板先走
+     * transformSquare (风格 + 纹路 + 像素级裁形), 字形/图标浮在其上: 纹路
+     * 只留在底板/留白处, 不压前景 (v97 口径不变)。
+     *
+     * @return 失败返回 null (调用方回落纯色底板)
+     */
+    public static Bitmap texturedPlate(int size, int shape, int style,
+                                       int pattern, int plateColor,
+                                       int gr, int gc, int grows,
+                                       int gcols) {
+        try {
+            Bitmap plate = Bitmap.createBitmap(size, size,
+                    Bitmap.Config.ARGB_8888);
+            new Canvas(plate).drawColor(plateColor);
+            Bitmap out = transformSquare(plate, shape, style, pattern,
+                    plateColor, gr, gc, grows, gcols, null);
+            return out != null ? out : plate;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
      * 方形图标位图完整重绘 (形状蒙形 + 风格 + 纹路 + 收边)。
      * style=0 且 pattern=0 时仅返回形状蒙形结果 (扁平)。
      */
@@ -77,6 +129,22 @@ public final class StyleKit {
     public static Bitmap transformSquare(Bitmap sq, int shape, int style,
                                          int pattern, int plate,
                                          int gr, int gc, int grows, int gcols) {
+        return transformSquare(sq, shape, style, pattern, plate,
+                gr, gc, grows, gcols, sq);
+    }
+
+    /**
+     * 方形图标位图完整重绘 (v98 重载): fgAvoid = 前景避让蒙版源 —— 纹路
+     * 按其 alpha 擦除 (绕过前景); 传 null = 纹路铺满整个形状不擦除。
+     * 快捷方式底板链 (页色满幅方图) 传 null: 底板无前景可言, 且真实
+     * 前景在调用方后绘在纹路之上 —— 纹路天然被前景盖住 (绕过前景),
+     * v97 曾误把满幅不透明底板当前景做 DST_OUT 全图擦除, 纹路全灭
+     * (反馈 "纹路现在渲染不生效了")。
+     */
+    public static Bitmap transformSquare(Bitmap sq, int shape, int style,
+                                         int pattern, int plate,
+                                         int gr, int gc, int grows, int gcols,
+                                         Bitmap fgAvoid) {
         try {
             int s = sq.getWidth();
             int base = Palette.dominantColor(sq);
@@ -85,18 +153,57 @@ public final class StyleKit {
             // 背景层/不再提取字形 (修 "扁平风格下原图标恒有背景层");
             // 不满幅的本体 (透明角/字形图) 先按不包围盒放大裁满
             Bitmap src = fillSquare(sq);
+            // v111: 内容锚点 —— 圭锥/星辰 本体下移至形状质心 (顶带按列内
+            // 首不透明像素向上延展, 尖顶/上角不镂空); 其余形状原样
+            float dyF = shapeAnchorDyFrac(shape);
+            if (dyF > 0f) {
+                src = anchorDown(src, dyF);
+            }
             // v32: 蒙形/收边全部改像素级 alpha 乘法 —— 部分机型 (HyperOS
             // 等) PorterDuff DST_IN 与 clipPath 对位图合成静默失效, 毛绒/
             // 描边/扁平等无底板风格直接溢出成方盘; drawPath 填充栅格化
             // 恒可用 (雾凇/玻璃底盘恒成形的同源路径), 形状随选择恒成立
             Bitmap out = maskByPixels(src, shape, sp, gr, gc, grows, gcols);
-            out = applyStyle(out, style, shape, base, sq);
-            out = overlayPattern(out, pattern, shape, base, s);
-            // 瓦当 (v64 索引 16): 在端面内绘制瓦当纹线条 (同心圆 + 放射线 + 内环)
-            if (shape == 16) {
-                drawEaveInner(out, base, s);
+            // v99: 风格/纹路 全部贯通拼图坐标 —— v98 及更早 风格函数与
+            // 纹路裁形用 无坐标 散块剪影 (恒 左凹右凸), 与 行首平左/
+            // 行末平右 的网格咬合块错位 (行首幻影凹口/行末缺角,
+            // 纹路同行首末缺绘)
+            // v111: 风格层字形源 = 放大+锚定后的本体 (此前传原始 sq,
+            // 字形不随蒙形放大 —— 风格切换雕刻/琉璃/霓虹/手绘 前景变小)
+            out = applyStyle(out, style, shape, base, src,
+                    gr, gc, grows, gcols);
+            // v103: 折扇 + 描边/琉璃 = 风格绕过前景 —— 折扇的扇骨细缝
+            // (EVEN_ODD 挖空) 把前景切成扇片, 描边/琉璃的装饰 (描边线/
+            // 白霜玻璃体) 又整幅盖在前景上, 前景被盖成白扇 (反馈 "折扇
+            // 形状下, 风格切换至描边、琉璃应该绕过前景"); 现风格绘制后把
+            // 蒙形前景 (含扇片) 重绘回上层 —— 前景扇片保持可见, 描边线/
+            // 玻璃体只留在扇骨细缝、扇钉与外缘 (绕前景而行)
+            // v133: 折扇+琉璃 管线回退 v128 (反馈 "琉璃折扇回退v128版本")
+            // —— v129 玻璃层叠前景 / v130 实心扇面裁形+终局蒙形 /
+            // v131 punchFanGlass 反乘挖除 / v132 fillSquare k<=1 + 折扇
+            // 撤折射环, 四轮调整整体撤净, 恢复 v103~v128 原口径:
+            // 玻璃层仍按 挖空扇面 裁形, 蒙形前景重绘回上层后 白霜玻璃体
+            // 被前景盖住 (扇面观感与扁平无异, 即 v128 真机观感), 无 外层
+            // 大轮廓 / 骨缝白膜 / 遮罩层。
+            if (shape == 14 && (style == 1 || style == 3)) {
+                Bitmap fgFan = maskByPixels(src, shape, sp,
+                        gr, gc, grows, gcols);
+                if (fgFan != null) {
+                    Canvas fc = new Canvas(out);
+                    fc.drawBitmap(fgFan, 0f, 0f, null);
+                }
             }
+            // v111: 避让蒙版源随内容锚点同步下移 (纹路绕前景的擦除位
+            // 与锚定后的前景对位)
+            Bitmap av = fgAvoid;
+            if (av != null && dyF > 0f) {
+                av = anchorDown(av, dyF);
+            }
+            out = overlayPattern(out, pattern, shape, base, s, av,
+                    gr, gc, grows, gcols);
             // 终局像素级形状收边 (风格/纹路任何一层都不越界)
+            // v133: 折扇+琉璃 终局蒙形同步回退 v128 —— 恒按 挖空扇面
+            // 蒙形 (v130 实心扇面变体撤除)
             return maskByPixels(out, shape,
                     shapePath(shape, s, gr, gc, grows, gcols),
                     gr, gc, grows, gcols);
@@ -228,6 +335,11 @@ public final class StyleKit {
                 // 本体居中偏小 (字形/留白原图) -> 放大包围盒裁满
                 k = Math.min(s / (float) Math.max(cw, ch), 2.4f);
             }
+            // v133: fillSquare 回退 v128 (折扇琉璃回退链一部分, 反馈
+            // "琉璃折扇回退v128版本") —— 撤 v132 的 k<=1 原样返回,
+            // 恢复 v103~v128 缩放居中口径 (k<=1 也缩放居中, 底板下移
+            // ~0.10s 与 v128 一致; 月门/卷轴/灯笼 等扁宽形状 底板同回
+            // v128 观感)
             Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
             Canvas cv = new Canvas(out);
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG
@@ -244,6 +356,95 @@ public final class StyleKit {
             return out;
         } catch (Throwable t) {
             return sq;
+        }
+    }
+
+    /**
+     * v111: 形状内容锚点 —— 本体/前景应居中的纵向偏移 (占边长比例)。
+     * 圭锥/星辰 的视觉中心 (面积质心) 在包围盒中心下方: 归一化满幅后
+     * 圭锥 质心 y≈0.591s (v134 瓜子样凸锥: 上段凸收比旧收颈锥饱满,
+     * 质量上移, 旧 v131 锥形 0.612s), 星辰 (五印, 顶点朝上五边形, 归一
+     * 含圆角) 质心 y≈0.528s —— 内容按包围盒居中时视觉偏上 (反馈
+     * "形状切换圭锥、星辰 前景往上偏移, 形状中点与前景中点位置对不上")。
+     * 返回内容应下移的 dy, 其余形状 0。
+     */
+    static float shapeAnchorDyFrac(int shape) {
+        switch (shape) {
+            case 2:                                 // 圭锥 (v134 瓜子样凸锥)
+                return 0.091f;
+            case 4:                                 // 星辰 (五印)
+                return 0.028f;
+            default:
+                return 0f;
+        }
+    }
+
+    /**
+     * v111: 内容下移锚定 —— 位图内容整体下移 dy (超出底部裁去), 顶带
+     * [0,dy) 按 列内首个不透明像素 向上延展补满 (优先取 首个 alpha≥128
+     * 的实色像素 避免把圆弧抗锯齿半透边拖成阶梯; 无实色则退首个
+     * alpha≥8 —— 半透玻璃体按自身透明度延展)。仅延展 顶带内本就有
+     * 内容的列 —— 平色圆牌/满幅底 无缝续色, 尖顶不镂空不呈 "烟囱";
+     * 留白列保持透明, 与锚定前观感一致; 满幅照片为逐列顺色延展。
+     */
+    private static Bitmap anchorDown(Bitmap b, float dyF) {
+        try {
+            if (b == null || dyF <= 0f) {
+                return b;
+            }
+            int s = b.getWidth();
+            int dy = Math.round(s * dyF);
+            if (dy <= 0 || dy >= s) {
+                return b;
+            }
+            int[] px = new int[s * s];
+            b.getPixels(px, 0, s, 0, 0, s, s);
+            int[] out = new int[s * s];
+            // 主体先下移 (out[dy..s) = 原 [0, s-dy))
+            System.arraycopy(px, 0, out, dy * s, s * (s - dy));
+            // 每列: 原图顶带 [0,dy) 内 首个实色 (alpha>=250) / 次选 alpha>=128
+            // 作为延展种子; 实色列再把 out 肩部 (下移后暴露的 圆弧抗锯齿
+            // 半透浅肩, 原图 [0,肩高) 行) 从 dy 起向下压实为实色 —— 有界
+            // s/8, 满幅实色列立即停; 半透玻璃体列无实色种子, 透明度原样
+            int walkBound = Math.min(s, dy + s / 8);
+            for (int x = 0; x < s; x++) {
+                int seed = 0;
+                int soft = 0;
+                for (int y = 0; y < dy; y++) {
+                    int c = px[y * s + x];
+                    int a = c >>> 24;
+                    if (a >= 250) {
+                        seed = c;
+                        break;
+                    }
+                    if (a >= 128 && soft == 0) {
+                        soft = c;
+                    }
+                }
+                if (seed == 0) {
+                    seed = soft;
+                }
+                if (seed == 0) {
+                    continue;                      // 留白列: 顶带保持透明
+                }
+                for (int y = 0; y < dy; y++) {
+                    out[y * s + x] = seed;
+                }
+                if ((seed >>> 24) >= 250) {
+                    for (int y = dy; y < walkBound; y++) {
+                        int c = out[y * s + x];
+                        if ((c >>> 24) >= 250) {
+                            break;
+                        }
+                        out[y * s + x] = seed;
+                    }
+                }
+            }
+            Bitmap res = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+            res.setPixels(out, 0, s, 0, 0, s, s);
+            return res;
+        } catch (Throwable t) {
+            return b;
         }
     }
 
@@ -401,12 +602,14 @@ public final class StyleKit {
         try {
             int s = sq.getWidth();
             Path sp = shapePath(shape, s, gr, gc, grows, gcols);
-            Bitmap out = maskByPixels(fillSquare(sq), shape, sp, gr, gc,
-                    grows, gcols);
-            // v49: 瓦当兑底路同样画端面纹线 (与主路一致)
-            if (shape == 16 && out != null) {
-                drawEaveInner(out, Palette.dominantColor(out), out.getWidth());
+            // v111: 内容锚点与 transformSquare 同口径 (圭锥/星辰 质心居中)
+            Bitmap body = fillSquare(sq);
+            float dyF = shapeAnchorDyFrac(shape);
+            if (dyF > 0f) {
+                body = anchorDown(body, dyF);
             }
+            Bitmap out = maskByPixels(body, shape, sp, gr, gc,
+                    grows, gcols);
             return out;
         } catch (Throwable t) {
             return null;
@@ -458,7 +661,11 @@ public final class StyleKit {
                 android.graphics.drawable.AdaptiveIconDrawable ai =
                         (android.graphics.drawable.AdaptiveIconDrawable) m;
                 Drawable[] layers = {ai.getBackground(), ai.getForeground()};
-                for (Drawable ly : layers) {
+                // v111: 内容锚点 —— 仅前景层下移至形状质心 (背景层恒满幅
+                // 托底, 顶部不镂空); 其余形状 dyPx=0 原样
+                float dyPx = shapeAnchorDyFrac(shape) * size;
+                for (int li = 0; li < layers.length; li++) {
+                    Drawable ly = layers[li];
                     if (ly == null) {
                         continue;
                     }
@@ -467,6 +674,18 @@ public final class StyleKit {
                         lm = ly.mutate();
                     } catch (Throwable tm2) {
                         lm = ly;
+                    }
+                    if (li == 1 && dyPx > 0.5f) {
+                        oc.save();
+                        oc.translate(0f, dyPx);
+                        lm.setBounds(0, 0, size, size);
+                        try {
+                            lm.draw(oc);
+                        } catch (Throwable t0) {
+                            AppRepo.drawDrawableFallback(lm, oc, size);
+                        }
+                        oc.restore();
+                        continue;
                     }
                     lm.setBounds(0, 0, size, size);
                     try {
@@ -494,6 +713,11 @@ public final class StyleKit {
                 // 一律放大裁切 (v38 的一律 fillSquare 撤销 —— "v36 绘制
                 // 的图标跟 v38 后不太一样" 反馈, 回 v36 观感)。
                 Bitmap fill = zoomLegacy ? fillSquare(raw) : raw;
+                // v111: 内容锚点 (下移 + 顶带逐列延展, 同 transformSquare)
+                float dyF3 = shapeAnchorDyFrac(shape);
+                if (dyF3 > 0f) {
+                    fill = anchorDown(fill, dyF3);
+                }
                 oc.drawBitmap(fill, 0f, 0f, ap);
             }
             oc.restoreToCount(save);
@@ -502,12 +726,6 @@ public final class StyleKit {
             Bitmap res = maskByPixels(out, shape,
                     shapePath(shape, size, gr, gc, grows, gcols),
                     gr, gc, grows, gcols);
-            // v49: 瓦当端面纹线同样落在 主屏蒙形主路 (网页/书签/意图 图标
-            // 扁平态走本入口, 旧版只在 transformSquare 画线, 瓦当选中后
-            // 主屏只剩空白盘) —— 纹线画在收边后的位图上, 永不越形
-            if (shape == 16 && res != null) {
-                drawEaveInner(res, Palette.dominantColor(res), res.getWidth());
-            }
             return res;
         } catch (Throwable t) {
             return null;
@@ -517,7 +735,8 @@ public final class StyleKit {
     /* ---------------- 风格 9 式 ---------------- */
 
     private static Bitmap applyStyle(Bitmap in, int style, int shape, int base,
-                                     Bitmap sq) {
+                                     Bitmap sq, int gr, int gc, int grows,
+                                     int gcols) {
         try {
             int s = in.getWidth();
             switch (style) {
@@ -528,7 +747,8 @@ public final class StyleKit {
                     p.setStyle(Paint.Style.STROKE);
                     p.setStrokeWidth(sw);
                     p.setColor(strokeColor(base));
-                    Path mid = silhouettePath(shape, s - sw);
+                    Path mid = silhouettePath(shape, s - sw,
+                            gr, gc, grows, gcols);
                     Matrix mm = new Matrix();
                     mm.postTranslate(sw / 2f, sw / 2f);
                     Path midT = new Path();
@@ -537,26 +757,34 @@ public final class StyleKit {
                     return in;
                 }
                 case 2:                                 // 雕刻: 竖向明暗渐变底 + 底缘暗边
-                    return gradStyle(in, shape, base, sq, s);
+                    return gradStyle(in, shape, base, sq, s,
+                            gr, gc, grows, gcols);
                 case 3:                                 // 玻璃 (含通透蒙版层)
-                    return glassStyle(in, shape, base, sq, s);
+                    return glassStyle(in, shape, base, sq, s,
+                            gr, gc, grows, gcols);
                 case 4:                                 // 霓虹
-                    return neonStyle(in, shape, base, sq, s);
+                    return neonStyle(in, shape, base, sq, s,
+                            gr, gc, grows, gcols);
                 case 5: {                               // 像素
                     int cells = Math.max(4, s / 10);
                     Bitmap small = Bitmap.createScaledBitmap(in, cells, cells, false);
                     return Bitmap.createScaledBitmap(small, s, s, false);
                 }
                 case 6:                                 // 颗粒
-                    return grainStyle(in, shape, base, sq, s);
+                    return grainStyle(in, shape, base, sq, s,
+                            gr, gc, grows, gcols);
                 case 7:                                 // 手绘 (歪扭双圈线)
-                    return sketchStyle(in, shape, base, sq, s);
+                    return sketchStyle(in, shape, base, sq, s,
+                            gr, gc, grows, gcols);
                 case 8:                                 // 凝霜 (v20: 冰霜覆盖, 替换晕染)
-                    return frostGlazeStyle(in, shape, base, sq, s);
+                    return frostGlazeStyle(in, shape, base, sq, s,
+                            gr, gc, grows, gcols);
                 case 9:                                 // 雾凇 (冰羽霜晶)
-                    return frostStyle(in, shape, base, sq, s);
+                    return frostStyle(in, shape, base, sq, s,
+                            gr, gc, grows, gcols);
                 case 10:                                // 毛绒 (柔化 + 绒毛内缘 + 细颗粒)
-                    return plushStyle(in, shape, base, s);
+                    return plushStyle(in, shape, base, s,
+                            gr, gc, grows, gcols);
                 default:
                     return in;                          // 0 扁平
             }
@@ -567,7 +795,8 @@ public final class StyleKit {
 
     /** 雕刻: 竖直渐变底 (上亮下暗) + 底缘暗边 */
     private static Bitmap gradStyle(Bitmap in, int shape, int base, Bitmap sq,
-                                    int s) {
+                                    int s, int gr, int gc, int grows,
+                                    int gcols) {
         try {
             Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
             Canvas oc = new Canvas(out);
@@ -577,7 +806,7 @@ public final class StyleKit {
             Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
             fp.setShader(new LinearGradient(0, 0, 0, s, lite, dark,
                     Shader.TileMode.CLAMP));
-            oc.drawPath(shapePath(shape, s), fp);
+            oc.drawPath(shapePath(shape, s, gr, gc, grows, gcols), fp);
             Bitmap gl = glyphMask(sq, s, fill);
             if (gl != null) {
                 oc.drawBitmap(gl, 0f, 0f, null);
@@ -588,7 +817,8 @@ public final class StyleKit {
             rim.setColor(darken(fill, 0.28f));
             oc.save();
             oc.clipRect(0, s * 0.62f, s, s);
-            oc.drawPath(shapePath(shape, Math.round(s - rim.getStrokeWidth())), rim);
+            oc.drawPath(shapePath(shape, Math.round(s - rim.getStrokeWidth()),
+                    gr, gc, grows, gcols), rim);
             oc.restore();
             return out;
         } catch (Throwable t) {
@@ -613,12 +843,15 @@ public final class StyleKit {
      * 按本轮反馈改为 图示式 白浮雕 + 光晕)
      */
     private static Bitmap glassStyle(Bitmap in, int shape, int base, Bitmap sq,
-                                     int s) {
+                                     int s, int gr, int gc, int grows,
+                                     int gcols) {
         try {
             int fill = (base == 0) ? FALLBACK_TINT : base;
             Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
             Canvas oc = new Canvas(out);
-            Path sil = silhouettePath(shape, s);
+            // v133: 玻璃层裁形回退 v128 —— 恒按 Region 剪影 (v130 折扇
+            // 实心扇面裁形撤除, 与 终局蒙形 同回 v128 口径)
+            Path sil = silhouettePath(shape, s, gr, gc, grows, gcols);
             // 图形提取 (与底色分离 —— 页色底板不入玻璃): 从 sq 抠出
             // 与本体色远离的图形; 覆盖率过低 (单色/纯色盘) 回落原图
             Bitmap art = glyphMask(sq, s, fill);
@@ -717,18 +950,27 @@ public final class StyleKit {
             oc.drawPaint(spot);
             oc.restore();
             // ⑤ 边缘折射环: 外亮白环
+            // v133: 恒绘 ⑤/⑤b 两环 (回退 v128 —— v132 的 折扇不画环撤除;
+            // v103~v128 口径下 前景重绘本就盖住沿扇面外弧的两环, 与 v128
+            // 真机观感一致)
             Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG);
             bp.setStyle(Paint.Style.STROKE);
             bp.setStrokeWidth(Math.max(2f, s * 0.032f));
             bp.setColor(0xE9FFFFFF);
             oc.drawPath(sil, bp);
             // ⑤b 内渐变环 (左上亮右下淡, 折射感)
+            // v100: 贯通拼图坐标 —— v99 用 无坐标 散块剪影 (恒左凹右凸),
+            // 行首格 (平左) 内环画出 幻影凹弧 (左缘内侧半月弧线, 反馈
+            // "琉璃背景内左侧图标凸应该取消, 与左缘持平"), 行末格 (平右)
+            // 内环画出 幻影凸弧; 现与外环同链按行列咬合, 内外环随平缘
+            // 走平线, 左右缘不再有凸出弧线
             Paint bpIn = new Paint(Paint.ANTI_ALIAS_FLAG);
             bpIn.setStyle(Paint.Style.STROKE);
             bpIn.setStrokeWidth(Math.max(1.6f, s * 0.022f));
             bpIn.setShader(new LinearGradient(0, 0, s, s,
                     0xB8FFFFFF, 0x24FFFFFF, Shader.TileMode.CLAMP));
-            oc.drawPath(silhouettePath(shape, Math.round(s * 0.94f)), bpIn);
+            oc.drawPath(silhouettePath(shape, Math.round(s * 0.94f),
+                    gr, gc, grows, gcols), bpIn);
             return out;
         } catch (Throwable t) {
             return in;
@@ -753,7 +995,8 @@ public final class StyleKit {
 
     /** 颗粒: 原样 + 全域噪点层 (内缩 1.5% 收边) */
     private static Bitmap grainStyle(Bitmap in, int shape, int base, Bitmap sq,
-                                     int s) {
+                                      int s, int gr, int gc, int grows,
+                                      int gcols) {
         try {
             Bitmap out = in.copy(Bitmap.Config.ARGB_8888, true);
             Canvas oc = new Canvas(out);
@@ -766,7 +1009,7 @@ public final class StyleKit {
             }
             Bitmap nb = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
             nb.setPixels(noise, 0, s, 0, 0, s, s);
-            Path inset = shapePath(shape, s);
+            Path inset = shapePath(shape, s, gr, gc, grows, gcols);
             try {
                 RectF b = new RectF();
                 inset.computeBounds(b, true);
@@ -793,7 +1036,8 @@ public final class StyleKit {
 
     /** 手绘: 页色底形 + 外侧歪扭双圈 + 前景字形 (置顶) */
     private static Bitmap sketchStyle(Bitmap in, int shape, int base, Bitmap sq,
-                                      int s) {
+                                      int s, int gr, int gc, int grows,
+                                      int gcols) {
         try {
             int fill = (base == 0) ? FALLBACK_TINT : base;
             Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
@@ -802,8 +1046,8 @@ public final class StyleKit {
             fp.setShader(new LinearGradient(0, 0, 0, s,
                     lighten(fill, 0.16f), darken(fill, 0.22f),
                     Shader.TileMode.CLAMP));
-            oc.drawPath(shapePath(shape, s), fp);
-            Path sp0 = shapePath(shape, s);
+            oc.drawPath(shapePath(shape, s, gr, gc, grows, gcols), fp);
+            Path sp0 = shapePath(shape, s, gr, gc, grows, gcols);
             Path outer = new Path();
             try {
                 outer.op(sp0, new Path(sp0), Path.Op.UNION);
@@ -970,7 +1214,8 @@ public final class StyleKit {
      * 毛绒: 整体柔化 (缩放模糊) + 细颗粒 (棉绒质感) + 顶部柔光 + 绒毛内缘
      * (沿轮廓边界向内画随机短绒, 明暗两色交替 -> 毛绒绒边)。
      */
-    private static Bitmap plushStyle(Bitmap in, int shape, int base, int s) {
+    private static Bitmap plushStyle(Bitmap in, int shape, int base, int s,
+                                     int gr, int gc, int grows, int gcols) {
         try {
             int small = Math.max(6, s / 3);
             Bitmap soft = Bitmap.createScaledBitmap(in, small, small, false);
@@ -1008,7 +1253,7 @@ public final class StyleKit {
             halo.setStrokeWidth(Math.max(4f, s * 0.095f));
             halo.setColor((lighten(base == 0 ? FALLBACK_TINT : base, 0.42f)
                     & 0x00FFFFFF) | 0x50000000);
-            oc.drawPath(shapePath(shape, s), halo);
+            oc.drawPath(shapePath(shape, s, gr, gc, grows, gcols), halo);
             Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
             fp.setStyle(Paint.Style.STROKE);
             fp.setStrokeCap(Paint.Cap.ROUND);
@@ -1049,7 +1294,7 @@ public final class StyleKit {
                     s * 0.36f, s * 0.26f, s * 0.52f,
                     new int[]{0x3CFFFFFF, 0x00FFFFFF}, new float[]{0f, 1f},
                     android.graphics.Shader.TileMode.CLAMP));
-            oc.drawPath(shapePath(shape, s), shine);
+            oc.drawPath(shapePath(shape, s, gr, gc, grows, gcols), shine);
             return out;
         } catch (Throwable t) {
             return in;
@@ -1063,7 +1308,8 @@ public final class StyleKit {
      * ④ 冰晶粒 (随机小亮点); ⑤ 前景字形提亮置顶。
      */
     private static Bitmap frostGlazeStyle(Bitmap in, int shape, int base,
-                                          Bitmap sq, int s) {
+                                          Bitmap sq, int s, int gr, int gc,
+                                          int grows, int gcols) {
         try {
             int fill = (base == 0) ? FALLBACK_TINT : base;
             int cold = frostCool(fill);
@@ -1072,10 +1318,10 @@ public final class StyleKit {
             // ① 冷化雪覆底 + 竖向白霜渐变
             Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
             fp.setColor(cold);
-            oc.drawPath(shapePath(shape, s), fp);
+            oc.drawPath(shapePath(shape, s, gr, gc, grows, gcols), fp);
             fp.setShader(new LinearGradient(0, 0, 0, s,
                     0xE6FFFFFF, 0x40D6E8F2, Shader.TileMode.CLAMP));
-            oc.drawPath(shapePath(shape, s), fp);
+            oc.drawPath(shapePath(shape, s, gr, gc, grows, gcols), fp);
             // ② 冰羽晶 (自外缘向内分叉; 确定性种子)
             Path feather = new Path();
             long seed = (fill & 0xFFFFFFL) * 1315423911L + 97L;
@@ -1108,7 +1354,7 @@ public final class StyleKit {
                 }
             }
             oc.save();
-            oc.clipPath(shapePath(shape, s));
+            oc.clipPath(shapePath(shape, s, gr, gc, grows, gcols));
             oc.drawPath(feather, flake);
             // ④ 冰晶粒 (小亮点)
             Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1125,7 +1371,8 @@ public final class StyleKit {
             rim.setStyle(Paint.Style.STROKE);
             rim.setStrokeWidth(s * 0.06f);
             rim.setColor(0x99F2F8FC);
-            oc.drawPath(shapePath(shape, Math.round(s * 0.94f)), rim);
+            oc.drawPath(shapePath(shape, Math.round(s * 0.94f),
+                    gr, gc, grows, gcols), rim);
             // ⑤ 前景字形 (提亮霜面) 置顶
             Bitmap gl = glyphMask(sq, s, fill);
             if (gl != null) {
@@ -1145,7 +1392,8 @@ public final class StyleKit {
 
     /** 雾凇: 冰蓝渐变底 + 霜针放射 + 六向冰枝 + 雾边 + 前景冷色置顶 */
     private static Bitmap frostStyle(Bitmap in, int shape, int base,
-                                     Bitmap sq, int s) {
+                                     Bitmap sq, int s, int gr, int gc,
+                                     int grows, int gcols) {
         try {
             Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
             Canvas oc = new Canvas(out);
@@ -1155,7 +1403,7 @@ public final class StyleKit {
             Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
             fp.setShader(new LinearGradient(0, 0, 0, s, lite, cool,
                     Shader.TileMode.CLAMP));
-            oc.drawPath(shapePath(shape, s), fp);
+            oc.drawPath(shapePath(shape, s, gr, gc, grows, gcols), fp);
             java.util.Random rnd = new java.util.Random(s * 29L + 7L);
             Paint ic = new Paint(Paint.ANTI_ALIAS_FLAG);
             ic.setStrokeWidth(Math.max(1f, s * 0.008f));
@@ -1191,7 +1439,8 @@ public final class StyleKit {
             mist.setStyle(Paint.Style.STROKE);
             mist.setStrokeWidth(Math.max(2f, s * 0.05f));
             mist.setColor(0x30FFFFFF);
-            oc.drawPath(shapePath(shape, Math.round(s - mist.getStrokeWidth() * 1.5f)),
+            oc.drawPath(shapePath(shape, Math.round(s - mist.getStrokeWidth() * 1.5f),
+                    gr, gc, grows, gcols),
                     mist);
             Bitmap gl = glyphMask(sq, s, cool);
             if (!frostGlyphSafe(gl, s)) {
@@ -1282,13 +1531,14 @@ public final class StyleKit {
     }
 
     private static Bitmap neonStyle(Bitmap in, int shape, int base, Bitmap sq,
-                                    int s) {
+                                    int s, int gr, int gc, int grows,
+                                    int gcols) {
         try {
             Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
             Canvas oc = new Canvas(out);
             Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG);
             bp.setColor(0xFF101016);
-            oc.drawPath(shapePath(shape, s), bp);
+            oc.drawPath(shapePath(shape, s, gr, gc, grows, gcols), bp);
             int neon = neonColor(base == 0 ? FALLBACK_TINT : base);
             Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
             glow.setStyle(Paint.Style.STROKE);
@@ -1301,11 +1551,13 @@ public final class StyleKit {
                 float dy = (i == 2) ? off : (i == 3) ? -off : 0f;
                 oc.translate(dx, dy);
                 glow.setAlpha(70);
-                oc.drawPath(shapePath(shape, Math.round(s - glow.getStrokeWidth())), glow);
+                oc.drawPath(shapePath(shape, Math.round(s - glow.getStrokeWidth()),
+                        gr, gc, grows, gcols), glow);
                 oc.restore();
             }
             glow.setAlpha(235);
-            oc.drawPath(shapePath(shape, Math.round(s - glow.getStrokeWidth())), glow);
+            oc.drawPath(shapePath(shape, Math.round(s - glow.getStrokeWidth()),
+                        gr, gc, grows, gcols), glow);
             Bitmap gl = glyphMask(sq, s, 0xFF101016);
             if (gl != null) {
                 Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1341,16 +1593,88 @@ public final class StyleKit {
 
     /* ---------------- 纹路叠加 (形状内雕纹) ---------------- */
 
+    /** v97: 前景 alpha 蒙版 —— 按 fillSquare 同源几何把原图 alpha 绘入
+     *  s×s (透明贴片/满幅本体原样, 其余按包围盒放大), 供 纹路绕过前景
+     *  擦除用: 前景不透明处纹路全避, 半透明边缘按 alpha 部分避让 */
+    private static Bitmap fgMaskOf(Bitmap sq, int s) {
+        try {
+            Bitmap out = Bitmap.createBitmap(s, s,
+                    Bitmap.Config.ARGB_8888);
+            int step = Math.max(1, s / 72);
+            int minX = s;
+            int maxX = -1;
+            int minY = s;
+            int maxY = -1;
+            long opaque = 0;
+            long total = 0;
+            for (int y = 0; y < s; y += step) {
+                for (int x = 0; x < s; x += step) {
+                    total++;
+                    if ((sq.getPixel(x, y) >>> 24) >= 16) {
+                        opaque++;
+                        if (x < minX) {
+                            minX = x;
+                        }
+                        if (x > maxX) {
+                            maxX = x;
+                        }
+                        if (y < minY) {
+                            minY = y;
+                        }
+                        if (y > maxY) {
+                            maxY = y;
+                        }
+                    }
+                }
+            }
+            if (maxX < 0) {
+                return out;                       // 全透明: 无前景可避
+            }
+            float cov = opaque / (float) Math.max(1, total);
+            Canvas cv = new Canvas(out);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG
+                    | Paint.FILTER_BITMAP_FLAG);
+            if (cov < 0.50f) {
+                cv.drawBitmap(sq, 0, 0, p);       // 透明贴片原样
+                return out;
+            }
+            // v99: 半覆盖及以上 (形状裁形合成盘 0.5..0.9 / 满幅图) 一律
+            // 不做前景避让 (v85 观感: 纹路整幅可见) —— v97 把该段剪影
+            // 放大铺满作擦除蒙版, 形状裁形盘 (圆盘 coverage≈0.785 等)
+            // 的纹路被整盘擦光 (反馈 "纹路依旧不绘制"); v98 只救了
+            // 满幅 (>=0.90) 与 快捷方式底板链, 形状裁形盘仍全灭。现
+            // 两类并作一处: 仅 真透明字形 (cov<0.5) 仍按字形避让
+            // (回纹不压字形)
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 纹路层绘制 (v134 像素级裁形): 纹路单元平铺进独立图层后 ——
+     * ①形状裁形 不再用 clipPath, 改按 shapeMask (drawPath 栅格) 逐像素
+     *   乘 alpha —— v32 已证 部分机型 (HyperOS 等) clipPath 对位图合成
+     *   静默失效, 且失效形态随路径类型而异: v133 真机 (反馈视频 09:53)
+     *   Matrix变换/EvenOdd/多子路 路径 (香菱/桃符/纸鸢/折扇/灯笼)
+     *   裁成空 (纹路全灭), 常规路径 弧缘 Region 近似外扩 (圭锥纹路溢出
+     *   观感); 像素乘法与 蒙形/收边 同源, 机型无关恒精确;
+     * ②前景避让 不再用 DST_OUT xfermode (同机型对位图合成静默失效),
+     *   改逐像素乘 (255 - 前景alpha) —— 纹路仍只留在 底板/留白处,
+     *   不压前景 (v97 口径不变); fgMaskOf(cov<0.5) 语义不变;
+     * ③收边仍由 transformSquare 终局保证。
+     */
     private static Bitmap overlayPattern(Bitmap in, int pattern, int shape,
-                                         int base, int s) {
+                                         int base, int s, Bitmap fgSrc,
+                                         int gr, int gc, int grows,
+                                         int gcols) {
         if (pattern <= 0) {
             return in;
         }
         try {
-            Bitmap out = in.copy(Bitmap.Config.ARGB_8888, true);
-            Canvas oc = new Canvas(out);
-            oc.save();
-            oc.clipPath(shapePath(shape, s));
+            Bitmap layer = Bitmap.createBitmap(s, s,
+                    Bitmap.Config.ARGB_8888);
+            Canvas lc = new Canvas(layer);
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(Math.max(1f, s * 0.014f));
@@ -1369,10 +1693,46 @@ public final class StyleKit {
                 for (int c = 0; c < n; c++) {
                     Path pth = new Path();
                     TextureKit.unit(pth, pattern, c * u, r * u, u);
-                    oc.drawPath(pth, p);
+                    lc.drawPath(pth, p);
                 }
             }
-            oc.restore();
+            // ①② 像素级: 图层alpha × 形状蒙版alpha × (1 - 前景alpha)
+            int[] lx = new int[s * s];
+            layer.getPixels(lx, 0, s, 0, 0, s, s);
+            Bitmap mask = shapeMask(s, shape,
+                    shapePath(shape, s, gr, gc, grows, gcols),
+                    gr, gc, grows, gcols);
+            int[] mx = new int[s * s];
+            mask.getPixels(mx, 0, s, 0, 0, s, s);
+            int[] fx = null;
+            Bitmap fg = fgSrc != null ? fgMaskOf(fgSrc, s) : null;
+            if (fg != null) {
+                fx = new int[s * s];
+                fg.getPixels(fx, 0, s, 0, 0, s, s);
+            }
+            boolean touched = false;
+            for (int i = 0; i < lx.length; i++) {
+                int a = lx[i] >>> 24;
+                if (a == 0) {
+                    continue;
+                }
+                int na = a * (mx[i] >>> 24) / 255;
+                if (fx != null) {
+                    na = na * (255 - (fx[i] >>> 24)) / 255;
+                }
+                if (na <= 0) {
+                    lx[i] = 0;
+                } else {
+                    lx[i] = (na << 24) | (lx[i] & 0x00FFFFFF);
+                    touched = true;
+                }
+            }
+            if (!touched) {
+                return in;                        // 空纹路层 (纯透明) 不动底图
+            }
+            layer.setPixels(lx, 0, s, 0, 0, s, s);
+            Bitmap out = in.copy(Bitmap.Config.ARGB_8888, true);
+            new Canvas(out).drawBitmap(layer, 0, 0, null);
             return out;
         } catch (Throwable t) {
             return in;
@@ -1536,10 +1896,8 @@ public final class StyleKit {
             case 15:                                // 灯笼
                 lanternV69(p, s);
                 break;
-            case 16:                                // 瓦当 (平顶圆底瓦筒截面)
-                eaveTile(p, s);
-                break;
-            case 17:                                // 拼图 (v21; v24 按排版咬合)
+            case 16:                                // 拼图 (v21; v24 按排版咬合;
+                                                //   v98 瓦当移除后前移至 16)
                 if (grows > 0 && gcols > 0) {
                     jigsawGrid(p, s, gr, gc, grows, gcols);
                 } else {
@@ -1553,66 +1911,42 @@ public final class StyleKit {
         return p;
     }
 
-    /** 破空: 上指圆角三角 */
-    private static void peak(Path p, float s) {
-        float[] pts = {s / 2f, s * 0.03f, s * 0.96f, s * 0.94f, s * 0.04f, s * 0.94f};
-        roundedPoly(p, pts, s * 0.10f);
-    }
-
     /**
-     * 瓦当内部纹线 (v21 按手绘 1:1 重绘): 三个正圆同心;
-     * 圆一~圆二之间四条分割线 (0°/90°/180°/270°), 圆二~圆三之间四条
-     * 分割线旋转 45° —— 两圈线错位, 如砌砖铺法; 圆三以内不画任何线
-     * (无 ×, 线不穿透第三圈)。
-     * v71: 圆一不再画线 —— 图标背景轮廓本身就是外圈 (旧版纹线外圈
-     * 与轮廓贴成双圈叠影, 按反馈取消; 分割线仍画到轮廓内缘, 视觉上
-     * 接到轮廓)。
-     */
-    private static void drawEaveInner(Bitmap out, int base, int s) {
-        try {
-            Canvas c = new Canvas(out);
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Math.max(1.4f, s * 0.016f));
-            int ink = Palette.luminance(base) > 0.55f ? 0x70304050 : 0x9CFFFFFF;
-            p.setColor(ink);
-            float cx = s / 2f;
-            float cy = s / 2f;
-            float r1 = s * 0.455f;      // 圆一 (外, 贴瓦当边缘; v71 起不画线,
-                                        //   背景轮廓即外圈, 仅供分割线止点)
-            float r2 = s * 0.300f;      // 圆二 (中)
-            float r3 = s * 0.140f;      // 圈三 (内)
-            c.drawCircle(cx, cy, r2, p);
-            c.drawCircle(cx, cy, r3, p);
-            float g = s * 0.008f;      // 线段与圆环之间留一丝呼吸
-            // 外圈 ~ 中圈: 四条线段 (0/90/180/270), 只画在两环带之间
-            for (int k = 0; k < 4; k++) {
-                double a = Math.toRadians(k * 90);
-                c.drawLine(cx + (float) Math.cos(a) * (r2 + g),
-                        cy + (float) Math.sin(a) * (r2 + g),
-                        cx + (float) Math.cos(a) * (r1 - g),
-                        cy + (float) Math.sin(a) * (r1 - g), p);
-            }
-            // 中圈 ~ 内圈: 四条线段旋转 45°, 与外圈线段错开 (砌砖式)
-            for (int k = 0; k < 4; k++) {
-                double a = Math.toRadians(k * 90 + 45);
-                c.drawLine(cx + (float) Math.cos(a) * (r3 + g),
-                        cy + (float) Math.sin(a) * (r3 + g),
-                        cx + (float) Math.cos(a) * (r2 - g),
-                        cy + (float) Math.sin(a) * (r2 - g), p);
-            }
-        } catch (Throwable t) {
-            // 不崩
-        }
-    }
-
-    /** 瓦当 (v21): 正圆端面 —— 顶部瓦唇/平顶弦全部移除, 外圈与内部
-     *  三圆同为正圆 (与手绘图一致: 圆瓦当 + 三环砖缝分割线)。 */
-    private static void eaveTile(Path p, float s) {
-        float r = s * 0.46f;
-        float cx = s / 2f;
-        float cy = s / 2f;
-        p.addCircle(cx, cy, r, Path.Direction.CW);
+     * 破空: 上指圆锥 (v131: 圆角三角改 锥形 —— 两侧弧线 外鼓内收 成锥,
+     * 锥腹外凸、锥颈收细入尖, 底缘双圆角如锥底; 反馈 "圭锥从三角形应该
+     * 变为锥形"; 数值口径: 底半宽 0.445s, 底缘 0.94s, 底角 0.095s,
+     * 贝塞尔 C1=(0.965s,0.45s) C2=(0.575s,0.22s) 尖(0.5s,0.032s),
+     * 面积质心 y≈0.61s);
+     * v132: 顶尖圆珠 撤除 (反馈 "圭锥顶部不该有圆珠") —— v129 珠
+     * (半径 0.06s) 整体去掉, 锥尖 (0.5s, 0.032s) 直接露尖成纯锥形;
+     * v134: 锥腹整段改 瓜子样凸收 (反馈 "扁平、描边、霓虹、像素、颗粒
+     * 还有圆珠 (顶部应该全部统一瓜子样)") —— v131 贝塞尔的 锥颈收细
+     * 入尖 在缩图后仍读作 顶尖圆珠 (尖+收颈+展肩三段), 本版撤净:
+     * 右腹 C1=(0.95s,0.40s) 贴底角竖直上行、C2=(0.66s,0.075s),
+     * 尖 (0.5s,0.032s) —— 切向单调转侧 全程外凸无收颈无拐点,
+     * 宽度斜率向尖单调增 (与圆同族凸剖面), 尖端入射角 ≈15° (瓜子尖);
+     * 包围盒不变 [0.055s,0.945s]×[0.032s,0.94s], 归一化 k 不变,
+     * 面积质心 y≈0.591s, shapeAnchorDyFrac(2) 同步 0.112 -> 0.091 */
+    private static void peak(Path p, float s) {
+        float c = s * 0.5f;
+        float yB = s * 0.94f;                   // 底缘
+        float bx = s * 0.445f;                  // 锥底半宽
+        float rc = s * 0.095f;                  // 底角圆弧
+        // 底缘 + 两底角 (锥底)
+        p.moveTo(c - bx + rc, yB);
+        p.lineTo(c + bx - rc, yB);
+        p.quadTo(c + bx, yB, c + bx, yB - rc);
+        // 右侧锥腹: 瓜子样凸收 (无收颈, 全程外凸)
+        p.cubicTo(s * 0.95f, s * 0.40f,
+                s * 0.66f, s * 0.075f,
+                c, s * 0.032f);
+        // 左侧锥腹 (对称)
+        p.cubicTo(s * 0.34f, s * 0.075f,
+                s * 0.05f, s * 0.40f,
+                c - bx, yB - rc);
+        p.quadTo(c - bx, yB, c - bx + rc, yB);
+        p.close();
+        // v132 顶尖圆珠撤除 / v134 收颈撤除 (瓜子样纯凸锥)
     }
 
     /**
@@ -2061,7 +2395,15 @@ public final class StyleKit {
 
     /** 剪影外轮廓 (Region 解析: 多子路径形状描边无内部接缝) */
     public static Path silhouettePath(int shape, float s) {
-        Path p = shapePath(shape, s);
+        return silhouettePath(shape, s, 0, 0, 0, 0);
+    }
+
+    /** v99: 坐标版剪影 —— 拼图按行列咬合轮廓 (行首平左/行末平右),
+     *  风格层描边/裁形与网格咬合块对齐 (无坐标 散块剪影在行首/行末
+     *  与真实块形错位, 描边/雕刻/琉璃/手绘 尤其明显) */
+    public static Path silhouettePath(int shape, float s, int gr, int gc,
+                                      int grows, int gcols) {
+        Path p = shapePath(shape, s, gr, gc, grows, gcols);
         try {
             android.graphics.Region rg = new android.graphics.Region();
             android.graphics.RectF fr = new android.graphics.RectF(-s, -s,

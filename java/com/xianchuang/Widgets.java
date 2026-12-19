@@ -6,7 +6,6 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
-import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -541,6 +540,7 @@ public final class Widgets {
 
         private final TextView[] items;
         private final String[] names;
+        private android.graphics.Typeface[] faces;
         private int sel;
         private int fgOn;
         private int accent;
@@ -584,6 +584,37 @@ public final class Widgets {
             pick = l;
         }
 
+        /**
+         * v134: 每项独立字体 (null 项保持当前字体) —— 字体属 各字体名称
+         * 按各自字体渲染 (反馈 "字数属各字体名称应该按照各字体渲染,
+         * 而不再是当前字体（除了"自设"名称）"): 系统/黑体/宋体/等宽/
+         * 各自设字体名 各按其字体出字, 末位 "自设…" 保持当前字体。
+         * v135: 改字体锁 (FontKit.FACE_LOCK) —— applyTree 整树覆盖当前
+         * 字体时跳过带锁项, 不再依赖 "即时贴 + post 回贴" 的时序 (post
+         * 回贴会让 宋体/黑体 等名在每次面板刷新时先被抹成当前字体再贴回,
+         * 肉眼可见 "宋体每次刷新会变" 的闪变, 反馈)。
+         */
+        public void setItemFaces(android.graphics.Typeface[] f) {
+            faces = f;
+            applyFaces();
+        }
+
+        private void applyFaces() {
+            if (faces == null) {
+                return;
+            }
+            for (int i = 0; i < items.length && i < faces.length; i++) {
+                if (faces[i] != null) {
+                    try {
+                        items[i].setTag(FontKit.FACE_LOCK);
+                        items[i].setTypeface(faces[i]);
+                    } catch (Throwable t) {
+                        // 不崩
+                    }
+                }
+            }
+        }
+
         public void restyle() {
             for (int i = 0; i < items.length; i++) {
                 boolean on = i == sel;
@@ -593,6 +624,7 @@ public final class Widgets {
                         ? (accent & 0x00FFFFFF) | 0x1E000000
                         : 0x00000000, dp(getContext(), 12)));
             }
+            applyFaces();
         }
     }
 
@@ -833,37 +865,8 @@ public final class Widgets {
                 pStroke.setStrokeWidth(dp(getContext(), 1f));
                 pStroke.setColor(Palette.deepen(pageColor, 0.78f, 0.9f));
                 c.drawPath(p, pStroke);
-                // 瓦当: 芯片内与真实图标管线一致 (圆二/圆三同心; 圆一 =
-                // 背景轮廓不画线 v71, 圆一~圆二十字分割, 圆二~圆三 45°
-                // 错开; 圆三以内不再画线 —— 内圈无 ×, v24)
-                // v49: 方圆移除后整体前移; v64: 枕风移除后 瓦当 = 16
-                // (纹线不再跑到拼图芯片上)
-                if (idx == 16) {
-                    float cx = w / 2f;
-                    float cy = h / 2f;
-                    float r1 = s * 0.455f;
-                    float r2 = s * 0.300f;
-                    float r3 = s * 0.140f;
-                    float g = s * 0.008f;
-                    pStroke.setStrokeWidth(Math.max(1f, dp(getContext(), 0.9f)));
-                    pStroke.setColor(Palette.deepen(pageColor, 0.55f, 0.95f));
-                    c.drawCircle(cx, cy, r2, pStroke);
-                    c.drawCircle(cx, cy, r3, pStroke);
-                    for (int k = 0; k < 4; k++) {
-                        double a = Math.toRadians(k * 90);
-                        c.drawLine(cx + (float) Math.cos(a) * (r2 + g),
-                                cy + (float) Math.sin(a) * (r2 + g),
-                                cx + (float) Math.cos(a) * (r1 - g),
-                                cy + (float) Math.sin(a) * (r1 - g), pStroke);
-                    }
-                    for (int k = 0; k < 4; k++) {
-                        double a = Math.toRadians(k * 90 + 45);
-                        c.drawLine(cx + (float) Math.cos(a) * (r3 + g),
-                                cy + (float) Math.sin(a) * (r3 + g),
-                                cx + (float) Math.cos(a) * (r2 - g),
-                                cy + (float) Math.sin(a) * (r2 - g), pStroke);
-                    }
-                }
+                // v98: 瓦当 (旧 16) 移除 —— 芯片端面纹线分支随之退役,
+                // 拼图前移至 16 (芯片与真实图标管线同源, 无需特判)
             } else if (kind == 1) {
                 if (idx <= 0) {
                     pStroke.setStyle(Paint.Style.STROKE);
@@ -912,6 +915,86 @@ public final class Widgets {
     /** 纹路/点缀芯片固定墨色 (图示版: 浅面板深墨 / 深面板浅墨) */
     public static int chipInk(int dark) {
         return dark == 1 ? 0xFFC2CBD4 : 0xFF3C4650;
+    }
+
+    // ================= 果冻边角入场 (v134) =================
+
+    /**
+     * v134: 两弹窗 (设定面板/添加快捷方式窗口) 果冻边角入场 —— 反馈
+     * "面板分页栏划动打开的两弹窗增加果冻边角入场动画":
+     * - 边角: 临时 GradientDrawable 背景, 四角圆度按 90° 相位差 追逐
+     *   振荡 (sin 正半周才圆), 幅度指数衰减, 归位时圆度->0 恢复原
+     *   背景轮廓 (原背景为方角, 圆度衰减到 0 平滑落位不跳变);
+     * - 本体: 沿附着轴 (面板贴顶 = pivot 顶缘, 贴底 = pivot 底缘)
+     *   挤压-回弹 (scaleY 正弦, scaleX 反相, 体积近似守恒), 与
+     *   分页栏胶囊果冻 (PageStrip.jelly) 同手感;
+     * - 结束恒恢复 原背景与 1:1 缩放; 任何异常不崩不影响打开。
+     */
+    public static void jellyIn(final View v, final int color,
+                               final boolean pivotTop, long ms) {
+        try {
+            final android.graphics.drawable.Drawable base = v.getBackground();
+            final android.graphics.drawable.GradientDrawable jelly =
+                    new android.graphics.drawable.GradientDrawable();
+            jelly.setColor(color);
+            if (base != null) {
+                v.setBackground(jelly);
+            }
+            android.animation.ValueAnimator a =
+                    android.animation.ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(ms);
+            a.addUpdateListener(
+                    new android.animation.ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(
+                        android.animation.ValueAnimator an) {
+                    try {
+                        float t = (Float) an.getAnimatedValue();
+                        float decay = (float) Math.exp(-3.4 * t);
+                        float w = v.getWidth();
+                        float h = v.getHeight();
+                        // 本体果冻: 附着轴挤压-回弹, 横轴反相
+                        float wob = (float) Math.sin(t * Math.PI * 2.6);
+                        v.setPivotX(w * 0.5f);
+                        v.setPivotY(pivotTop ? 0f : h);
+                        v.setScaleY(1f + 0.042f * decay * wob);
+                        v.setScaleX(1f - 0.026f * decay * wob);
+                        // 边角果冻: 四角圆度异相追逐, 衰减归方
+                        float r0 = dp(v.getContext(), 20);
+                        float[] radii = new float[8];
+                        for (int i = 0; i < 4; i++) {
+                            float ph = (float) (t * Math.PI * 4.0
+                                    + i * Math.PI / 2.0);
+                            float ri = Math.max(0f,
+                                    r0 * decay * (float) Math.sin(ph));
+                            radii[i * 2] = ri;
+                            radii[i * 2 + 1] = ri;
+                        }
+                        jelly.setCornerRadii(radii);
+                        jelly.invalidateSelf();
+                    } catch (Throwable t2) {
+                        // 不崩
+                    }
+                }
+            });
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator an) {
+                    try {
+                        v.setScaleX(1f);
+                        v.setScaleY(1f);
+                        if (base != null) {
+                            v.setBackground(base);
+                        }
+                    } catch (Throwable t3) {
+                        // 不崩
+                    }
+                }
+            });
+            a.start();
+        } catch (Throwable t) {
+            // 不崩
+        }
     }
 
     // ================= 选中抹痕 (参照 1:1: 浅/深两套) =================
@@ -1140,8 +1223,11 @@ public final class Widgets {
 
     /**
      * 预览芯片 (主题属):
-     *  0 渐变色 (页色 -> 右区色 横向渐变) / 1 纯色 (页色) /
-     *  2 底色-壁纸取色 (壁纸图标 + 右下角一支笔) / 3 底色-自定义色 (调节面板图标)。
+     *  0 渐变色 (v107: 左 底色/壁纸色 -> 右 页色, 免着色器切片渐变) /
+     *  1 纯色 (页色) / 2 底图-自设未选图 (山形导入图标 + 右下角一支笔,
+     *  页色->右区色 底) / 3 自定义色 (调节面板图标) /
+     *  4 (v107) 自设未选图 = 白色中性块, 不随页色/分页变; 已选图由
+     *  previewCell 直接换 ImageThumbView 显示真图 (轮盘 底图·自设 同语)。
      */
     public static final class PreviewChip extends View {
         private final int kind;
@@ -1163,19 +1249,54 @@ public final class Widgets {
         protected void onDraw(Canvas c) {
             float w = getWidth();
             float h = getHeight();
+            // v106: 选图/弹窗回归的过渡帧可能以 0 尺寸/未完成量算入画
+            // (曾表现为 渐变色预览变白 = 选中格抹痕底透出) —— 尺寸退化
+            // 时不画, 请求重排并延时重绘自愈
+            if (w < 4f || h < 4f) {
+                requestLayout();
+                postInvalidateDelayed(120);
+                return;
+            }
             float r = dp(getContext(), 9);
             rf.set(0, 0, w, h);
             p.setStyle(Paint.Style.FILL);
-            if (kind == 1) {
-                p.setColor(pageColor);
-            } else if (kind == 3) {
-                p.setColor(dark == 1 ? 0xFF3A4654 : 0xFFE6EBF1);
-            } else {
-                p.setShader(new LinearGradient(0, 0, w, 0, pageColor, rightColor,
-                        Shader.TileMode.CLAMP));
-            }
-            c.drawRoundRect(rf, r, r, p);
             p.setShader(null);
+            if (kind == 1) {
+                // 纯色 = 页色实心
+                p.setColor(pageColor);
+                c.drawRoundRect(rf, r, r, p);
+            } else if (kind == 3) {
+                // 自定义色 = 中性块 (调节面板图标另绘)
+                p.setColor(dark == 1 ? 0xFF3A4654 : 0xFFE6EBF1);
+                c.drawRoundRect(rf, r, r, p);
+            } else if (kind == 4) {
+                // v107 面板 自设·未选图 = 白色中性块: 不随页色/分页切换变
+                // 色 (原 页色实心, 切页跟着变 = 反馈), 与 渐变色档 同为中性
+                // 观感; 选图后 previewCell 直接换 ImageThumbView 显示真图
+                p.setColor(dark == 1 ? 0xFF3A4654 : 0xFFE9EDF2);
+                c.drawRoundRect(rf, r, r, p);
+            } else {
+                // v107 免着色器 垂直切片渐变: Shader 路径在部分机型上整块
+                // 不入画 (曾表现 渐变色预览变白 = 选中格抹痕底透出, v106
+                // 三层自愈未断根), 切片实色绘制不依赖 Shader, 恒可见。
+                // kind 0 渐变色 = 左 底色(壁纸取色/自设色) -> 右 页色
+                // (v107 按反馈调转: 原 页色->右区色);
+                // kind 2 底图·自设未选图 = 维持 原 页色->右区色 底。
+                int ca = kind == 0 ? rightColor : pageColor;
+                int cb = kind == 0 ? pageColor : rightColor;
+                Path clip = new Path();
+                clip.addRoundRect(rf, r, r, Path.Direction.CW);
+                int sv = c.save();
+                c.clipPath(clip);
+                int n = Math.max(8, Math.min(24, Math.round(w / 4f)));
+                for (int i = 0; i < n; i++) {
+                    float x0 = w * i / n;
+                    float x1 = w * (i + 1) / n;
+                    p.setColor(lerpColor(ca, cb, (i + 0.5f) / n));
+                    c.drawRect(x0, 0, x1, h, p);
+                }
+                c.restoreToCount(sv);
+            }
             if (kind == 2) {
                 // 壁纸图标: 远山 + 日
                 p.setColor(0xCCFFFFFF);
@@ -1230,6 +1351,26 @@ public final class Widgets {
             rf.set(0.75f, 0.75f, w - 0.75f, h - 0.75f);
             c.drawRoundRect(rf, r, r, p);
             p.setStyle(Paint.Style.FILL);
+        }
+
+        /** v107: sRGB 线性插值 (切片渐变用; 恒不透明) */
+        private static int lerpColor(int a, int b, float t) {
+            if (t <= 0f) {
+                return a | 0xFF000000;
+            }
+            if (t >= 1f) {
+                return b | 0xFF000000;
+            }
+            int ar = (a >> 16) & 0xFF;
+            int ag = (a >> 8) & 0xFF;
+            int ab = a & 0xFF;
+            int br = (b >> 16) & 0xFF;
+            int bg = (b >> 8) & 0xFF;
+            int bb = b & 0xFF;
+            return 0xFF000000
+                    | (Math.round(ar + (br - ar) * t) << 16)
+                    | (Math.round(ag + (bg - ag) * t) << 8)
+                    | Math.round(ab + (bb - ab) * t);
         }
     }
 

@@ -248,20 +248,13 @@ public final class BaseMapDrawable extends Drawable {
         }
         // 纹路: 叠在底色区 (渐变模式), 极淡白纹 (参考图 ±4% 级);
         // v35: 居右镜像时底色区在左, 裁左段
+        // v134: 裁形撤 clipPath —— v32 已证 部分机型 clipPath 对位图合成
+        //   静默失效 (同 "云雷纹溢出方盘" 根因: 图标侧 v32 改像素级,
+        //   面板侧遗留), 圆角面板 纹路溢出圆角外; 本版 图层一次栅格
+        //   (缓存) + 圆角∩底色区 蒙版 逐像素乘, 机型无关恒精确;
+        //   clipRect 分区语义不变 (遮罩栅格内先矩形后圆角, 交运算)
         if (pattern > 0 && w > 80 && h > 80) {
-            int save = c.save();
-            if (!solidRight) {
-                if (mirrorZones) {
-                    c.clipRect(0, 0, w * (1f - ext), h);
-                } else {
-                    c.clipRect(w * ext, 0, w, h);
-                }
-            }
-            c.clipPath(roundPath());
-            TextureKit.draw(c, w, h,
-                    solidRight || mirrorZones ? 0 : w * ext, pattern,
-                    Palette.lighten(rc, 0.25f), 0x18);
-            c.restoreToCount(save);
+            drawPatternLayer(c, rc);
         }
         if (layer >= 0) {
             c.restoreToCount(layer);
@@ -274,6 +267,83 @@ public final class BaseMapDrawable extends Drawable {
         clipPath.reset();
         clipPath.addRoundRect(rf, corner, corner, android.graphics.Path.Direction.CW);
         return clipPath;
+    }
+
+    /**
+     * v134: 面板纹路图层 (缓存) —— TextureKit 平铺进 w×h 位图后, 按
+     * 圆角面板 ∩ 底色区 遮罩逐像素乘 alpha, 再整幅 drawBitmap。
+     * 遮罩栅格: 先 clipRect 底色区 (矩形裁剪机型无关) 再 drawPath
+     * 圆角面板 (drawPath 栅格机型无关) —— 撤 clipPath 后弧缘不再
+     * 依赖 Region 近似, 恒像素精确。图层按 尺寸/分区/纹路/圆角/取色
+     * 键缓存, 面板静态时不重复生成。
+     */
+    private Bitmap patternLayer;
+    private String patternKey;
+
+    private void drawPatternLayer(Canvas c, int rc) {
+        int ink = Palette.lighten(rc, 0.25f);
+        String key = w + "x" + h + ":" + corner + ":" + pattern
+                + ":" + ext + ":" + mirrorZones + ":" + solidRight
+                + ":" + ink;
+        if (patternLayer == null || !key.equals(patternKey)
+                || patternLayer.isRecycled()) {
+            try {
+                Bitmap layer = Bitmap.createBitmap(w, h,
+                        Bitmap.Config.ARGB_8888);
+                Canvas lc = new Canvas(layer);
+                TextureKit.draw(lc, w, h,
+                        solidRight || mirrorZones ? 0 : w * ext, pattern,
+                        ink, 0x18);
+                // 遮罩: 圆角面板 ∩ 底色区 (clipRect 语义同 v35)
+                Bitmap mask = Bitmap.createBitmap(w, h,
+                        Bitmap.Config.ARGB_8888);
+                Canvas mc = new Canvas(mask);
+                Paint mp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                mp.setStyle(Paint.Style.FILL);
+                mp.setColor(0xFFFFFFFF);
+                if (!solidRight) {
+                    if (mirrorZones) {
+                        mc.clipRect(0, 0, w * (1f - ext), h);
+                    } else {
+                        mc.clipRect(w * ext, 0, w, h);
+                    }
+                }
+                mc.drawPath(roundPath(), mp);
+                int[] px = new int[w * h];
+                layer.getPixels(px, 0, w, 0, 0, w, h);
+                int[] mx = new int[w * h];
+                mask.getPixels(mx, 0, w, 0, 0, w, h);
+                boolean touched = false;
+                for (int i = 0; i < px.length; i++) {
+                    int a = px[i] >>> 24;
+                    if (a == 0) {
+                        continue;
+                    }
+                    int na = a * (mx[i] >>> 24) / 255;
+                    if (na <= 0) {
+                        px[i] = 0;
+                    } else {
+                        px[i] = (na << 24) | (px[i] & 0x00FFFFFF);
+                        touched = true;
+                    }
+                }
+                if (!touched) {
+                    patternLayer = null;
+                    patternKey = key;
+                    return;                       // 空层 (分区外无纹) 不缓存
+                }
+                layer.setPixels(px, 0, w, 0, 0, w, h);
+                patternLayer = layer;
+                patternKey = key;
+            } catch (Throwable t) {
+                patternLayer = null;
+                patternKey = "";
+                return;                           // 纹路失败不影响底色
+            }
+        }
+        if (patternLayer != null && !patternLayer.isRecycled()) {
+            c.drawBitmap(patternLayer, 0, 0, null);
+        }
     }
 
     /**

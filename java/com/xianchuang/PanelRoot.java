@@ -61,8 +61,6 @@ public final class PanelRoot extends FrameLayout {
     private boolean sideExpanded;
     /** 悬浮态: 侧栏折叠后半条胶囊贴边 (点屏幕外进入; 点胶囊展开) */
     private boolean floating;
-    /** 设定面板开启时隐藏分页栏 "+" (改用悬浮 "+" 在面板右上角黄区) */
-    private boolean plusSuppressed;
     private int pageColor;
     private int rightColor;
     private final Paint dashPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -456,8 +454,6 @@ public final class PanelRoot extends FrameLayout {
             // 不崩
         }
         grid.rebuild(Prefs.curTab(), pageColor, rightColor, gridRows(), gridCols());
-        // v53: 动作层随编辑态换符号 (加号<->扳手, 笔 显隐)
-        refreshActions();
         applyAlpha();
         invalidate();
     }
@@ -550,252 +546,7 @@ public final class PanelRoot extends FrameLayout {
         }
     }
 
-    /** 设定面板开启时隐藏分页栏 "+" (悬浮 "+" 由宿主绘制) */
-    public void setPlusSuppressed(boolean s) {
-        if (plusSuppressed != s) {
-            plusSuppressed = s;
-            dock();
-        }
-    }
-
-    // ================= v54: 透明动作层 (面板外沉浸显示) =================
-    // 加号 (编辑态 = 扳手) 与 笔 不再占面板内一列/一行: 挂宿主根层
-    // (actionsLayer, PanelActivity 装配), 紧贴面板外缘悬浮 —— 透明背景
-    // 无底板, 面板底图不再垫在符号后面; 面板本体 = 网格 + 分页栏, 宽高
-    // 不再为符号预留: 底部模式 = 面板上方右对齐动作行; 侧栏 = 面板外侧
-    // 动作列 (居右在列表左, 居左在列表右); 悬浮窄条与轮盘态不显示。
-
-    private android.widget.FrameLayout actionsLayer;
-    private LinearLayout actionsBar;
-    private boolean actionsEdit;
-    private boolean actionsHoriz;
-
-    /** 宿主根层动作容器 (透明, 只承载符号本身) */
-    public void setActionsLayer(android.widget.FrameLayout host) {
-        if (actionsLayer != host) {
-            actionsLayer = host;
-            // v57: 动作层抬到面板之上 —— 加号落在面板右上角 (分页栏动作位),
-            // 面板 elevation=6dp 时不再把加号盖住 (v55 "加号不显示" 根因之一)
-            try {
-                actionsLayer.setElevation(dp(8));
-            } catch (Throwable t) {
-                // 不崩
-            }
-            dock();
-        }
-    }
-
-    /** 动作层构建 (v56 回退 v54 显示): 横排 (底部) = [加号] 右对齐一行,
-     *  悬浮在面板上缘之外; 竖排 (侧栏) = [加号] 一列 (透明, 无底板)。
-     *  "笔" 移入设定面板 主题属·分页 栏 (v55 的 分页栏两侧夹持 令 加号
-     *  在部分桌面环境下不显示, 按反馈回退); 编辑态动作层整体隐藏。 */
-    private LinearLayout buildActionsBar(boolean horiz) {
-        LinearLayout bar = new LinearLayout(ctx);
-        bar.setOrientation(horiz ? LinearLayout.HORIZONTAL
-                : LinearLayout.VERTICAL);
-        bar.setGravity(horiz ? (Gravity.END | Gravity.CENTER_VERTICAL)
-                : (Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        View first = strip.actionPrimary();
-        if (horiz) {
-            bar.addView(first, new LinearLayout.LayoutParams(
-                    dp(40), dp(30)));
-        } else {
-            bar.addView(first, new LinearLayout.LayoutParams(
-                    dp(34), dp(30)));
-        }
-        return bar;
-    }
-
-    /** 动作层装配/定位 (dock 内调用)。
-     *  v90: 竖屏/弹层窗口 = v88 原定位 (动作层 WRAP 挂宿主根层, root
-     *  系 gravity 定位); 刚体态 = 动作层作面板坐标系载体 —— 与面板同
-     *  尺寸同原点无变换 (随包装层旋转自动跟随), 符号列在 child 系按
-     *  面板内/外缘侧定位 —— 居右动作列在 child 右缘外、居左在左缘外
-     *  (刚体旋转后恒落在横条内缘旁, 已模拟验证屏内)。
-     *  v92: barTopY > 0 (横屏底部模式, 侧栏排版竖条全高) = 加号列底
-     *  对齐分页栏底缘 ("+ 放置在分页栏底部"); 横屏侧栏模式 (底部排版
-     *  横条贴上/下) = 加号在面板左/右缘外、与分页栏 (横排顶部行) 同
-     *  一水平 ("显示在面板外层跟分页栏统一水平")。 */
-    private void attachActionsOverlay(boolean horiz, int panelW, int panelH,
-                                      int barTopY) {
-        try {
-            if (actionsLayer == null) {
-                return;
-            }
-            // v56: 设定面板开启 (编辑态) = 主页面板不再显示 扳手/加号
-            // —— 动作层整体隐藏 ("笔" 已移入设定面板 主题属·分页 栏)
-            if (editMode) {
-                detachActions();
-                return;
-            }
-            if (actionsBar == null || actionsEdit != editMode
-                    || actionsHoriz != horiz) {
-                actionsBar = buildActionsBar(horiz);
-                actionsEdit = editMode;
-                actionsHoriz = horiz;
-                actionsLayer.removeAllViews();
-                actionsLayer.addView(actionsBar);
-            }
-            android.util.DisplayMetrics dm = getResources()
-                    .getDisplayMetrics();
-            boolean rigid = rigidBody();
-            int avail = rigid
-                    ? Math.max(dm.widthPixels, dm.heightPixels)
-                    : (rootH > 0 ? rootH : dm.heightPixels);
-            if (rigid) {
-                // 刚体: 动作层与面板同界同基准 (无变换, 随包装层旋转),
-                // 符号列 child 系绝对定位: 居右 = 右缘外, 居左 = 左缘外
-                FrameLayout.LayoutParams flp =
-                        new FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT);
-                flp.gravity = Gravity.TOP | Gravity.START;
-                flp.leftMargin = homePos == 2 ? panelW + dp(6) : -dp(40);
-                actionsLayer.setLayoutParams(flp);
-                FrameLayout.LayoutParams blp =
-                        new FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT);
-                blp.gravity = Gravity.TOP | Gravity.START;
-                blp.topMargin = Math.max(0,
-                        (avail - panelH) / 2) + dp(4);
-                actionsBar.setLayoutParams(blp);
-            } else if (horiz && isLandscape() && homePos != 0) {
-                // v94 修 + v93 语义: 横屏侧栏模式 (底部排版横条贴上/下,
-                // 水平居中) —— 加号在面板外层 (位居应用列表外侧, 贴面板
-                // 外缘 6dp), 与分页栏 (横排顶部行) 同一水平。
-                // v95 几何再修: v94 按 avail/panelH 推算面板顶缘与侧空隙,
-                // 旋转瞬间 rootH 尚未落定 (或面板高随后再调) 时推算值与
-                // 实际布局不符 —— 加号浮到面板上方/落进面板内。现改按
-                // 面板实际布局边界 (getLeft/getRight/getTop, 布局后取) 定
-                // 位: 居右方位 加号左缘 = 面板右缘 + 6dp (面板外右侧);
-                // 居左方位 加号右缘 = 面板左缘 - 6dp (镜像); 纵向与分页
-                // 栏行中心对齐; 恒完整屏内。首次停靠先按推算值落位, 布局
-                // 完成后再按实际边界校正一次。
-                final boolean plusLeft95 = homePos == 1;
-                final int barTop95 = barTopY;
-                final Runnable place95 = new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            int pw = getWidth();
-                            int ph = getHeight();
-                            if (pw <= 0 || ph <= 0) {
-                                return;
-                            }
-                            int pLeft = getLeft();
-                            int pTop = getTop();
-                            int pRight = getRight();
-                            int dmW = getResources().getDisplayMetrics().widthPixels;
-                            int dmH = getResources().getDisplayMetrics().heightPixels;
-                            FrameLayout.LayoutParams flp =
-                                    new FrameLayout.LayoutParams(
-                                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                                            ViewGroup.LayoutParams.WRAP_CONTENT);
-                            flp.gravity = Gravity.TOP | Gravity.START;
-                            int bx = plusLeft95
-                                    ? pLeft - dp(6) - dp(40)
-                                    : pRight + dp(6);
-                            flp.leftMargin = Math.max(0,
-                                    Math.min(bx, dmW - dp(40)));
-                            int by = pTop + dp(12) + barTop95 - dp(15);
-                            flp.topMargin = Math.max(dp(4),
-                                    Math.min(by, dmH - dp(34)));
-                            actionsLayer.setLayoutParams(flp);
-                            FrameLayout.LayoutParams blp =
-                                    new FrameLayout.LayoutParams(
-                                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                                            ViewGroup.LayoutParams.WRAP_CONTENT);
-                            blp.gravity = Gravity.TOP | Gravity.START;
-                            actionsBar.setLayoutParams(blp);
-                        } catch (Throwable tP) {
-                            // 不崩
-                        }
-                    }
-                };
-                // 先按推算几何落一次 (布局前的初值), 布局后按实际边界校正
-                try {
-                    FrameLayout.LayoutParams plp =
-                            (FrameLayout.LayoutParams) getLayoutParams();
-                    boolean gravTop = (plp.gravity & Gravity.TOP) != 0;
-                    int panelTopY = gravTop ? 0 : avail - panelH;
-                    FrameLayout.LayoutParams flp =
-                            new FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT);
-                    flp.gravity = Gravity.TOP | Gravity.START;
-                    int edge94 = Math.max(dp(4),
-                            (dm.widthPixels - panelW) / 2);
-                    int bx = plusLeft95 ? edge94 - dp(6) - dp(40)
-                            : edge94 + panelW + dp(6);
-                    flp.leftMargin = Math.max(0,
-                            Math.min(bx, dm.widthPixels - dp(40)));
-                    flp.topMargin = Math.max(dp(4), panelTopY + dp(12)
-                            + barTop95 - dp(15));
-                    actionsLayer.setLayoutParams(flp);
-                    FrameLayout.LayoutParams blp =
-                            new FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT);
-                    blp.gravity = Gravity.TOP | Gravity.START;
-                    actionsBar.setLayoutParams(blp);
-                } catch (Throwable tI) {
-                    // 不崩
-                }
-                post(place95);
-                postDelayed(place95, 160);
-            } else {
-                int top = sinkForSheet ? avail - panelH
-                        : Math.max(0, (avail - panelH) / 2);
-                android.widget.FrameLayout.LayoutParams flp =
-                        new android.widget.FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT);
-                flp.gravity = Gravity.TOP
-                        | (homePos == 1 ? Gravity.START : Gravity.END);
-                flp.topMargin = top + dp(4);
-                if (homePos == 1) {
-                    flp.leftMargin = panelW + dp(6);
-                } else {
-                    flp.rightMargin = panelW + dp(6);
-                }
-                actionsLayer.setLayoutParams(flp);
-            }
-            actionsLayer.setVisibility(View.VISIBLE);
-        } catch (Throwable t) {
-            // 不崩
-        }
-    }
-
-    /** v55: 进悬浮/收起时立即隐藏动作层 (宿主调用; 修 "+" 随窗口过渡
-     *  划落的动画 —— 动作层留在根层随 finish 过渡下坠) */
-    public void hideActions() {
-        detachActions();
-    }
-
-    /** v54: 悬浮窄条/轮盘态不带动作层 */
-    private void detachActions() {
-        try {
-            if (actionsLayer != null) {
-                actionsLayer.setVisibility(View.GONE);
-            }
-            actionsBar = null;
-        } catch (Throwable t) {
-            // 不崩
-        }
-    }
-
-    /** v56: 编辑态切换后动作层刷新 —— 编辑态整体隐藏 (不再显示 扳手/加号),
-     *  退出编辑态重挂 (dock 内按 v54 几何重新定位并显示 加号) */
-    private void refreshActions() {
-        if (editMode) {
-            detachActions();
-            return;
-        }
-        dock();
-    }
-
-    /** v54: contentRow 两子序规范化 (恒 [a,b]; 布局参数随视图本体走) */
+    /** contentRow 两子序规范化 (恒 [a,b]; 布局参数随视图本体走) */
     private void arrangeRow(View a, View b) {
         try {
             if (contentRow.getChildCount() == 2
@@ -912,6 +663,15 @@ public final class PanelRoot extends FrameLayout {
         return v * ctx.getResources().getDisplayMetrics().density;
     }
 
+    /** v119: 横屏横条形态 (存储居左/右 → 底部排版横条) 停靠是否贴顶 ——
+     *  判据与 dock() 停靠式同源: (居右 == 逆时针) = 贴顶, 否则贴底。
+     *  设定面板满宽贴对侧 (上下叠置) 时宿主用。
+     *  v124: 撤 上下叠置 (横屏统一 纵长窗贴列对侧), 宿主不再调用,
+     *  留作停靠判据同源参考。 */
+    public boolean stripDockTop() {
+        return (Prefs.homePos() == 2) == (displayRotation() == 1);
+    }
+
     // ================= 几何 =================
 
     /** 底部模式面板高 = 宿主可用高 1/4 (v20 保底加高: 170dp);
@@ -1008,11 +768,26 @@ public final class PanelRoot extends FrameLayout {
             base.setExtent(Prefs.effGradExtent(page));
             base.setPattern(Prefs.pattern());
             // v35: 侧栏居右 = 分区镜像 (页色居右、底色居左, 与居左成镜像视图)
-            base.setMirrorZones(Prefs.homePos() == 2);
+            // v133: 镜像改随 分页栏实际侧 (反馈 "竖屏面板底栏逆时针成横屏
+            // 状态渐变应该从分页向应用列表延伸") —— landBottom 形态 (竖屏
+            // 底部存储 → 横屏侧栏纵向全高列) 分页栏随旋转方向 (逆时针=
+            // 右缘 / 顺时针=左缘, v91/v123 口径), 页色延伸区须贴向分页栏
+            // 一侧、渐变向应用列表延伸; 旧判 按存储方位 (居下恒 false) =
+            // 页色区钉死左缘, 逆时针时与右缘分页栏脱节 (页色压在列表远
+            // 端, 分页栏侧反而没有渐变); 竖屏侧栏仍按存储方位 (居右=镜像,
+            // v35 口径不变), 底部排版横条形态不受影响
+            boolean gradMirror;
+            try {
+                gradMirror = (isLandscape() && Prefs.homePos() == 0)
+                        ? displayRotation() == 1
+                        : Prefs.homePos() == 2;
+            } catch (Throwable tM) {
+                gradMirror = Prefs.homePos() == 2;
+            }
+            base.setMirrorZones(gradMirror);
             base.setCorner(chromeSide ? dpf(14) : dpf(18));
             decorView.setModel(Prefs.decor(), base.effectivePage(),
-                    base.effectiveRight(), base.extent(),
-                    Prefs.homePos() == 2);
+                    base.effectiveRight(), base.extent(), gradMirror);
             // v77 七轮: 四象底图档下点缀改用亮阶色出墨 (可见)
             decorView.setSolidStyle(Prefs.effSolidTheme(page));
         } catch (Throwable t) {
@@ -1209,8 +984,21 @@ public final class PanelRoot extends FrameLayout {
             if (lp == null) {
                 return;
             }
-            int pos = Prefs.homePos();
-            homePos = pos;
+            // v99: 生效方位 = Prefs.effHomePos() (v85 语义恢复接线,
+            //  v97 曾撤): 横屏 底部↔侧栏互换 —— 竖屏底栏 横屏贴右缘
+            //  侧栏 / 竖屏侧栏 横屏贴底栏 (反馈 "横屏底栏等于竖屏时的
+            //  侧栏, 横屏侧栏等于竖屏底栏"); 存储值恒竖屏方位
+            // v100: 排版回退 v95 —— 互换接线 (effHomePos) 只用于 选排版
+            //  类型 (chromeSide/横竖屏形态), 面板字段 homePos 恢复 存储方位
+            //  (v95 同语): 横条镜像/加号镜像/悬浮窄条贴靠 均按存储方位
+            //  + 旋转方向判定 (v95 ③④⑤⑥ 口径, 见下方各分支)
+            // v118: 按反馈 回退 v114 横屏口径 (撤 v115 直取 / v116 沉底 /
+            //  v117 直取+沉底, 反馈 "横屏居左/右面板应该回退到v114版本")
+            //  —— 排版类型恢复 effHomePos 互换: 横屏 居左/右存储 = 底部
+            //  排版横条 贴原物理边, 居下存储 = 侧栏排版纵向全高; 存储值
+            //  (homePos) 恒竖屏方位, 悬浮窄条/镜像 仍按存储方位判定
+            int pos = Prefs.effHomePos();
+            homePos = Prefs.homePos();
             // 引擎=轮盘: 面板铺满宿主, 整个视图替换为轮盘 (可旋转/点按)
             // v90: 按反馈澄清 —— "横屏底部铺满" = 轮盘沉底铺满横屏屏幕
             // 底部 (满宽, 盘底贴下缘), 设定面板满宽在其上方 (v88 同语,
@@ -1249,9 +1037,6 @@ public final class PanelRoot extends FrameLayout {
                 wheel.setTopLimit(0);
                 setPadding(0, 0, 0, 0);
                 contentRow.setVisibility(View.GONE);
-                // v54: 动作层在宿主根层, 轮盘态需显式隐藏 (不再随
-                // contentRow 一起藏)
-                detachActions();
                 wheel.setVisibility(View.VISIBLE);
                 wheel.setLayoutParams(new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1295,9 +1080,29 @@ public final class PanelRoot extends FrameLayout {
             // 量 侧栏视口/页签列, 横屏下部被屏幕裁掉 ("竖屏侧栏切横屏 分页栏
             // 排版受挤压, 下部显示不全"); 现以屏高封顶, 旋转后首帧即按新高度。
             int rootAvail = rootH > 0 ? Math.min(rootH, dmH0) : dmH0;
-            // v91: 恢复 v88 转置模型 —— 横屏底部模式用侧栏排版 (2x4,
-            // 名称水平正立), 横屏侧栏模式用底部排版 (4x2)
-            chromeSide = isLandscape() ? (pos == 0) : (pos != 0);
+            // v97: 撤除 v88/v91 转置模型 —— 横屏面板方位与竖屏一致
+            // (居下 = 底部排版贴底 / 居左居右 = 侧栏排版贴左/右缘),
+            // 排版类型不再随旋转交叉 (反馈 "横屏居左没有显示在竖屏
+            // 居左的位置", 要求方位跨旋转不变)
+            // v121: 曾改 横屏居左/右 恒走 侧栏排版贴存储方位缘
+            // v123: 按反馈 "横屏的顶/底栏等于竖屏的左/右栏，并且我之前
+            // 说过取消横屏状态再根据方位重新排版的行为，竖屏居左/右旋转
+            // 至横屏位置不应该变（就像竖屏底部旋转至横屏）": 恢复 v114/
+            // v119 刚体互换口径 —— 横屏 居左/右存储 = 底部排版横条 贴原
+            // 物理边 (居右=逆时针贴顶/顺时针贴底, 居左反之), 居下存储 =
+            // 侧栏排版纵向全高列随旋转方向 (landBottom); 旋转只换排版
+            // 形态、物理停靠边不变 (与 竖屏底栏旋转成全高列 同一刚体语
+            // 义); 撤 v121/v122 的 横屏按存储方位重排侧栏列
+            // v124: 曾改 开设定面板改道 侧栏 landBottom 全高列 (跟底栏排版)
+            // v125: 按反馈 "现在就差横屏居左/右打开设定面板应该是居左/
+            // 右排版，不是底栏排版": 撤 v124 改道 —— 横屏 居左/右存储
+            // 恒走 底部排版横条 贴原物理边 (v123 刚体互换口径不变,
+            // 居左/右排版 = 竖屏左/右栏旋转后的形态, 非底栏的 landBottom
+            // 列排版); 开设定面板 (sinkForSheet) 的沉底 = 横条沿原物理
+            // 边滑向 竖屏底缘端 (竖屏 v51 沉底联动的刚体视图, 竖屏底部
+            // = 横屏 逆时针右缘/顺时针左缘), 排版形态不换 (本分支内实
+            // 现, 见下方 gravity); 关面板回 居中停靠式
+            chromeSide = pos != 0;
             try {
                 grid.setSideMode(chromeSide);
                 // v76: 侧栏居右不再水平镜像 (旧版行序反转 + 拼图凹凸链倒向,
@@ -1305,31 +1110,48 @@ public final class PanelRoot extends FrameLayout {
             } catch (Throwable t4) {
                 // 不崩
             }
-            // v95: 名称居左/居右调节不生效根因修复 —— 横屏底部模式 (侧栏
-            // 排版) 按旋转方向强制名称位 (rotLabelSide 1/2) 后, 回到底部
-            // 排版 / 竖屏 / 悬浮态时从不清回 -1, 设定的 名称方位 被永久
-            // 覆盖 (设置里切 居左/居右 界面无任何变化)。现每次停靠按当前
-            // 形态重设: 仅横屏底部模式 (2x4 侧栏排版) 按旋转方向定名
-            // 称位, 其余形态一律跟随 设置 (rotLabelSide = -1)
-            boolean landBottom95 = pos == 0 && isLandscape();
+            // v95→v101: 名称位接线演变 —— v95 曾在 横屏底部模式 按旋转
+            // 方向强制名称位 (rotLabelSide 1/2), v100 随排版回退恢复;
+            // 真机反馈该强制令 设置的 名称方位 在该形态永不生效
+            // ("方位属调节名称失效"), v101 撤除强制: 每次停靠恒
+            // rotLabelSide = -1, 名称位全形态跟随 设置 (Prefs.labelPos)
             try {
-                grid.setRotLabelSide(landBottom95
-                        ? (displayRotation() == 1 ? 1 : 2) : -1);
+                // v101: 撤除 横屏底部模式 按旋转方向强制名称位 (v95 ④,
+                // v100 随排版回退恢复接线) —— 强制值 (逆时针=1/顺时针=2)
+                // 使 设置里调 名称方位 (Prefs.labelPos) 在该形态下恒被
+                // effLabelPos() 顶掉, 界面选了 居下/居左/居右 面板纹丝
+                // 不动 (反馈 "横屏面板底部时 方位属调节名称失效");
+                // 现名称位 恒跟随 设置 (rotLabelSide = -1, effLabelPos
+                // 回落 Prefs.labelPos()), 全形态三选直接生效
+                grid.setRotLabelSide(-1);
             } catch (Throwable tRL) {
+                // 不崩
+            }
+            try {
+                // v100: 排版回退 v95 —— 撤 v98 的 横屏名称水平显示
+                // (horizLabel), 名称回 竖排名牌 (v101 起名称位全形态
+                // 跟随 名称 设置, 无旋转强制)
+                // v104: 回退 v103 恢复水平名牌 (反馈 "面板位置都变了,
+                // 版本应该回退到v102") —— 名称回竖排名牌, 与 v102 全同
+                grid.setHorizLabel(false);
+            } catch (Throwable tHL) {
                 // 不崩
             }
             // v96: 横屏面板居左/右 点面板外 = 悬浮胶囊 (与竖屏同语), 不再
             // 走面板自身的悬浮窄条 (v95 曾让该形态走折叠窄条, 反馈 "出现
             // 的是分页栏折叠面板, 与竖屏不同步"); 悬浮态统一由宿主
             // enterFloating (悬浮胶囊窗口) 承担, 本层不再单独兜底
-            if (!chromeSide) {
+            // v100: 回退 v95 ⑥ —— 横屏 + 侧栏存储 + 悬浮 = 走悬浮窄条分支
+            // (与竖屏侧栏同语, 贴边纵向半露胶囊); v98 已取消横屏悬浮胶囊,
+            // 该形态需面板自身窄条兜底, 否则悬浮态无形态可用
+            if (!chromeSide && !(floating && isLandscape()
+                    && Prefs.homePos() != 0)) {
                 // ---- 底部排版: 横向页签 + 网格纵排 (结构先行) ----
                 contentRow.setOrientation(LinearLayout.VERTICAL);
                 // v54: 动作层移出面板 (宿主根层透明悬浮), 子序规范为
                 // [分页栏, 网格]
                 strip.setVisibility(View.VISIBLE);
                 strip.setVertical(false);
-                strip.setShowPlus(true);
                 strip.setCollapsed(false);
                 strip.setLayoutParams(new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1347,7 +1169,6 @@ public final class PanelRoot extends FrameLayout {
                 int h;
                 try {
                     int rows = Math.max(1, Prefs.matrixRows());
-                    // 9 页时 "+" 上移一行 (PageStrip relocate), 预算多留一层高;
                     // v25: 分页栏高按实测 (measure) 计入, 不再低估致末行名牌
                     // 被面板下缘遮挡
                     int stripTotal;
@@ -1365,6 +1186,11 @@ public final class PanelRoot extends FrameLayout {
                     // v54: 动作行移出面板 (面板高不再预留符号行), 只留
                     // 分页栏实高 + 上下呼吸
                     int need = AppGridView.contentHeight(ctx, rows)
+                            // v127: 计入行间 6dp x (行数-1) —— contentHeight
+                            // 只含 首行上距 4dp, 行间未计入, 图标满幅 (72dp)
+                            // 时末行图标被视口下缘裁切; growToFit 仍兜底
+                            // (分页栏实测高与预估差由补齐补足)
+                            + Math.max(0, rows - 1) * dp(6)
                             + stripTotal + dp(44);
                     int cap = rootAvail - dp(24);
                     // v92: 去除 横屏 0.44 屏高 封顶 (旧口径为 底栏贴底时代
@@ -1386,7 +1212,10 @@ public final class PanelRoot extends FrameLayout {
                     h = bottomHeight();
                 }
                 lp.height = h;
-                if (pos == 0) {
+                // v100: 分支判据回 存储方位 (v95 同语) —— 本分支内 竖屏
+                // 恒 底部存储 (满宽贴底), 横屏恒 侧栏存储 (底部排版横条
+                // 贴上/下缘); v99 用 effPos 恒 0, 横条分支不可达
+                if (homePos == 0) {
                     // v91: 恢复 v88 —— 底部排版竖屏满宽
                     lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
                     lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
@@ -1399,7 +1228,17 @@ public final class PanelRoot extends FrameLayout {
                     // 居右 = 逆时针贴顶/顺时针贴底; 居左反之
                     int iconPx86 = Math.round(dpf(36)
                             + (dpf(72) - dpf(36)) * Prefs.ratioIcon() / 100f);
-                    int needW86 = Math.round(gridCols() * (iconPx86 + dpf(8)))
+                    // v126: 按反馈 "横屏面板居左/右并且名称居左/右时，应该
+                    // 拉伸面板到刚好使图标不受挤压的长度" —— 名称居左/右时
+                    // 每格内容 = 名牌 24dp + 间距 2dp + 图标 (与 AppGridView
+                    // 底部排版 namePlate 24dp + 2dp 间距同式), 旧 needW86
+                    // 只计图标宽: 4 列 x 72dp 图标时格宽约 85dp < 内容 98dp,
+                    // 图标压进相邻名牌/被格界裁切 (真机截图 打谱 图标右缘
+                    // 被裁); 现把名牌宽计入, 面板拉伸到刚好容纳
+                    // [名牌+图标]x列数 (名称居下口径不变, 仍只计图标+8dp)
+                    int cellExtra86 = Prefs.labelPos() == 0
+                            ? Math.round(dpf(8)) : Math.round(dpf(34));
+                    int needW86 = Math.round(gridCols() * (iconPx86 + cellExtra86))
                             + dp(28);
                     // v93: 面板横向长度 = 竖屏侧栏面板纵向长度 (转置对称
                     // —— 转置前行数 = 此排版列数): 按 竖屏侧栏高度同式
@@ -1419,31 +1258,50 @@ public final class PanelRoot extends FrameLayout {
                     lp.width = Math.min(w - dp(40),
                             Math.max(lenSb93, needW86));
                     boolean rot1 = displayRotation() == 1;
-                    // v96: 横屏侧栏模式 (底部排版横条) 的停靠位只随设备旋转
-                    // 方向 (逆时针贴顶 / 顺时针贴底), 不再随 居左/居右 翻转
-                    // —— 居左即 居右 的垂直镜像 (面板位置不变, 仅加号/
-                    // 名称侧镜像); 旧式 ((pos==2)==rot1) 让居左整体转 180°
-                    // (面板从顶跳到底), 与"垂直镜像"不符
-                    lp.gravity = (rot1 ? Gravity.TOP : Gravity.BOTTOM)
-                            | Gravity.CENTER_HORIZONTAL;
-                    // v93: 分页栏行尾不内建 "+" —— 加号挂面板外层动作层
-                    // (与分页栏同一水平, 贴面板外缘侧)
-                    strip.setShowPlus(false);
+                    // v100: 回退 v95 停靠式 —— 居右 = 逆时针贴顶 / 顺时针
+                    // 贴底; 居左反之 (贴原物理边); v96 曾改 只随旋转方向
+                    // 不随 居左/居右 翻转, 按反馈回退
+                    // v101: 设定面板开启 (sinkForSheet) 时 恒贴底缘让位
+                    // —— v95 贴顶式 (居右+逆时针=TOP) 把横条送进设定面板
+                    // 的地盘, 顶行被面板盖住、横条悬在半空不贴底 (反馈
+                    // "从居下切换到居左/右时 主页面板没触发让位"; v51 沉底
+                    // 联动在本分支缺席); 现开启时恒 BOTTOM (设定面板经
+                    // resizeSheetForPanelTop 收在其上方, panelTopEstimate
+                    // 按 BOTTOM 口径 rh-ph 恒自洽), 关闭后回 v95 停靠式
+                    // v102: 设定面板开启时横条让位到右缘 (RIGHT | 居中) ——
+                    // 反馈 "横屏居左/右打开设定面板, 主页面板应该移至右侧,
+                    // 设定面板展开铺满左侧屏幕"; v101 的恒贴底 (设定面板在
+                    // 其上方全宽) 是上下叠置, 非左右分栏; 现开启时恒右缘,
+                    // 设定面板恒贴左纵长窗 (applySheetWidth), 关闭后回 v95
+                    // 停靠式 (居右=逆时针贴顶/顺时针贴底, 居左反之)
+                    // v118: 回退 v114 口径 (撤 v101/v116/v117 的 沉底贴底
+                    // = 底部居中 Sink, 反馈 "把底部居中取消")
+                    // v119: 恒停靠原物理边 (撤 v102/v114 的 sinkForSheet
+                    // 让位右缘居中): 设定面板改 满宽贴对侧 (applySheetWidth
+                    // 上下叠置), 横条原地贴边不再横跳
+                    // v120: 曾改 开设定面板沉底贴存储侧角
+                    // v123: 按反馈 "取消横屏状态再根据方位重新排版的行
+                    // 为" 恢复 v119 恒停靠原物理边 —— 开/关设定面板横条
+                    // 都不再挪位 (撤 v120 沉底让位), 设定面板恒满宽贴对
+                    // 侧 (上下叠置, applySheetWidth + stripSheetAvail),
+                    // 两面板位置恒定
+                    // v124: 曾改 开设定面板改道 侧栏 landBottom 全高列
+                    // v125: 按反馈 "打开设定面板应该是居左/右排版，不是
+                    // 底栏排版": 本分支恢复覆盖 开面板态 —— 横条排版不
+                    // 换 (居左/右排版), 开设定面板 = 横条沿原物理边滑向
+                    // 竖屏底缘端 (竖屏底部 = 逆时针右缘/顺时针左缘, 竖
+                    // 屏 v51 沉底联动的刚体视图; 撤 v124 的 landBottom
+                    // 列改排), 关面板回 居中停靠式; 设定面板恒满宽贴竖
+                    // 屏顶侧纵长窗 (applySheetWidth, 与沉底端对侧)
+                    lp.gravity = (((homePos == 2) == rot1)
+                            ? Gravity.TOP : Gravity.BOTTOM)
+                            | (sinkForSheet
+                            ? (rot1 ? Gravity.RIGHT : Gravity.LEFT)
+                            : Gravity.CENTER_HORIZONTAL);
+                    // v109: 分页栏 "+" 显示已取消 (两窗口入口 = 分页栏
+                    // 划动手势, PageStrip 内实现), 各形态不再有加号安置问题
                     setPadding(dp(4), dp(6), dp(4), dp(10));
                     contentRow.setPadding(dp(3), dp(6), dp(3), dp(10));
-                }
-                // v93: 分页栏行中心 (横屏加号与分页栏同水平用) —— 行高实测
-                int stripC93 = stripBlockH() / 2;
-                try {
-                    strip.measure(View.MeasureSpec.makeMeasureSpec(
-                                    Math.max(dp(40), lp.width),
-                                    View.MeasureSpec.EXACTLY),
-                            View.MeasureSpec.makeMeasureSpec(0,
-                                    View.MeasureSpec.UNSPECIFIED));
-                    stripC93 = Math.max(stripBlockH(),
-                            strip.getMeasuredHeight()) / 2;
-                } catch (Throwable t93) {
-                    // 不崩
                 }
                 // v54: 底部模式恢复 分野滑杆 值 (侧栏分支会把页色区覆写为
                 // 分页栏自适应宽, 方位切回底部需还原)
@@ -1452,39 +1310,32 @@ public final class PanelRoot extends FrameLayout {
                 } catch (Throwable tE) {
                     // 不崩
                 }
-                // v54: 动作行悬浮在面板上方 (不占面板高度), 子序 [分页栏, 网格]
-                // v58: 加号/扳手 移入 分页栏行尾动作位 (分页栏右上侧,
-                // 随栏本体排布, 横竖屏/自由窗口恒落位) —— 底部模式不再
-                // 挂独立动作层 (侧栏动作列保留)
+                // 子序规范 [分页栏, 网格] (v109: 动作层已随 "+" 取消撤除)
                 arrangeRow(strip, grid);
-                // v93: 竖屏底部 = 分页栏行尾动作位 (v88 同语, 无动作层);
-                // 横屏侧栏模式 = 加号挂面板外层动作层, 与分页栏同一水平
-                if (pos != 0 && isLandscape()) {
-                    attachActionsOverlay(true, lp.width, h, stripC93);
-                } else {
-                    detachActions();
-                }
             } else if (floating) {
                 // v21: 窄条几何只用于悬浮态 (半露胶囊贴边) —— 折叠态
                 // (点面板外先收成窄条) 已从 APK 移除, 侧栏非悬浮恒展开列表
                 lp.width = sideRailW();
                 lp.height = sideLength();
-                lp.gravity = (pos == 1 ? Gravity.LEFT : Gravity.RIGHT)
+                // v100: 悬浮窄条贴靠侧回 v95 口径 —— 侧栏存储 = 存储方位;
+                // 底部存储横屏 = 随旋转方向 (逆时针贴右 / 顺时针贴左,
+                // 与 横屏底部模式 停靠同语); 竖屏底部恒右 (无左侧语义)
+                int fSide = homePos != 0 ? homePos
+                        : (isLandscape()
+                        ? (displayRotation() == 1 ? 2 : 1) : 2);
+                lp.gravity = (fSide == 1 ? Gravity.LEFT : Gravity.RIGHT)
                         | Gravity.CENTER_VERTICAL;
                 setPadding(dp(4), dp(4), dp(4), dp(4));
                 contentRow.setOrientation(LinearLayout.VERTICAL);
                 contentRow.setPadding(dp(3), dp(4), dp(3), dp(4));
                 strip.setVisibility(View.VISIBLE);
                 strip.setVertical(true);
-                strip.setShowPlus(false);
                 strip.setCollapsed(true);
                 strip.setLayoutParams(new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
                 grid.setVisibility(View.GONE);
                 strip.setRailBudget(sideLength() - dp(12));
-                // v53: 悬浮窄条不带动作层
-                detachActions();
             } else {
                 // ---- 侧栏展开: 窄条 (纵排) + 网格 并排 ----
                 // 结构先行: 方向/可见性/参数先设, 量算随后
@@ -1499,13 +1350,12 @@ public final class PanelRoot extends FrameLayout {
                 int railW0 = dp(30 + Math.round(22 * pageRatio() / 100f));
                 int iconPx0 = Math.round(dpf(36)
                         + (dpf(72) - dpf(36)) * Prefs.ratioIcon() / 100f);
-                boolean land = w > rootAvail;
-                // v45: 横屏侧栏按 25% 屏宽 (与竖屏底栏同比例, 不再 74% 满宽)
-                int baseW = land
-                        // v55: 横屏侧栏加宽 (25% 长边 = 181dp, 图标/竖排名牌
-                        // 被挤压) —— 下限 210dp / 32% 长边
-                        ? Math.max(dp(210), Math.round(w * 0.32f))
-                        : Math.round(w * 0.74f);
+                // v98: 面板几何跨旋转不变 (反馈 "旋转时面板应该固定") ——
+                // 侧栏基宽恒按 短边 (竖屏屏宽) 口径量取, 撤 v45/v55 的
+                // 横屏 0.32 长边分支: 旋转后面板尺寸与竖屏完全一致,
+                // 不再随朝向跳变; 只有 名称/图标 显示方位随朝向切换
+                int wShort = Math.min(dmW0, dmH0);
+                int baseW = Math.max(dp(210), Math.round(wShort * 0.74f));
                 // v61: 侧栏按列数拉伸展宽 (列数越多面板越宽, 各列恒保持
                 // 自然宽) —— 旧上限 0.94w-52dp 在 4 列 (行列属新上限) 下
                 // 放不下 [名牌+图标]x4, 格宽被压窄 → 图标裁成窄条; 现上限
@@ -1531,8 +1381,9 @@ public final class PanelRoot extends FrameLayout {
                 // 宽 = 分页栏 + 13dp + 网格区 —— 一列时网格区恰为两列的
                 // 一半, 内容两侧留白与两列一致。
                 int listW2 = Math.max(dp(60), baseW - railW0 - dp(13));
-                int baseW94 = land ? baseW
-                        : railW0 + dp(13) + Math.round(listW2
+                // v98: 两分/列数联动公式 横竖屏同式 (旧 land ? baseW 分支
+                // 撤除) —— 旋转前后 面板宽/列宽 完全一致
+                int baseW94 = railW0 + dp(13) + Math.round(listW2
                         * Math.max(1, gridCols()) / 2f);
                 lp.width = Math.min(w - dp(40), Math.max(baseW94, needW));
                 // v50: 侧栏面板位于屏幕侧边中部 (不再贴底缘) —— v48 的
@@ -1541,19 +1392,40 @@ public final class PanelRoot extends FrameLayout {
                 // v51: 设定面板开启时 (sinkForSheet) 恢复沉底 —— 侧栏面板
                 // 纵向下移到屏幕底缘, 沉于设定面板 (底栏) 之下, 关闭后
                 // 回到侧边中部 (v50 改居中时误丢了 v38 的沉底联动)
-                // v91: 横屏底部模式 (pos==0) = 侧栏排版贴侧边纵向全高
-                // (上轮 "铺满" 诉求): 重力贴刚体侧 (逆时针=右缘/顺时针=
-                // 左缘), 高度 = 包装层全高; 竖屏侧栏原样 (v88)
-                boolean landBottom = pos == 0 && isLandscape();
-                lp.gravity = landBottom
-                        ? (displayRotation() == 1 ? Gravity.RIGHT
-                        : Gravity.LEFT) | Gravity.TOP
-                        : pos != 0
-                        ? (pos == 1 ? Gravity.LEFT : Gravity.RIGHT)
-                        | (sinkForSheet ? Gravity.BOTTOM
-                        : Gravity.CENTER_VERTICAL)
-                        : Gravity.BOTTOM | (displayRotation() == 1
-                        ? Gravity.RIGHT : Gravity.LEFT);
+                // v97: 横屏侧栏开设定面板 = 主面板让位到右缘 (延续 v86
+                // "设定面板开 -> 主面板让位" 语义, 与横屏轮盘贴右同语),
+                // 关闭后回 homePos 方位; 竖屏侧栏仍沉底 (v51)
+                // v97: 方位与竖屏一致 (转置模型撤除) —— 居左=左缘/
+                // 居右=右缘, 不再随旋转翻转
+                // v100: 排版回退 v95 —— 恢复 横屏底部模式 (竖屏底部存储
+                // → 横屏侧栏排版 2x4) 形态标记: 贴侧边纵向全高, 停靠/
+                // 名称位/分页栏侧/加号 全随旋转方向 (v91-v96 机制在,
+                // v97 恒 false 后全眠, 本版重新接线)
+                // v118: landBottom 形态随 v114 口径恢复 (effHomePos 互换
+                // 回归: 横屏底部存储 = 侧栏纵列随旋转方向; 侧栏存储横屏
+                // 走横条分支, 本分支仅覆盖 竖屏侧栏 + 横屏底部存储)
+                // v124: 曾改 开设定面板也按 landBottom 同式 (沉竖屏底缘列)
+                // v125: 撤 —— 横屏 居左/右存储 开面板回 横条分支 (居左/
+                // 右排版沿边沉底), 本分支仅覆盖 竖屏侧栏 + 横屏底部存
+                // 储 (landBottom, v123 同式)
+                boolean landBottom = isLandscape() && homePos == 0;
+                if (landBottom) {
+                    // v120: 撤 v97/v102/v114/v118/v119 的 横屏 sinkForSheet
+                    // 让位右缘垂直居中 (反馈 "横屏时是主页面板居于左侧，
+                    // 不是设定面板" —— 列贴左缘时开面板, 主面板横跳右缘居
+                    // 中, 设定面板反而占据列的原侧): 全高列恒贴旋转方向
+                    // 原侧 (v114 landBottom 停靠同式), 设定面板纵长窗改贴
+                    // 列对侧 (applySheetWidth), 开面板前后主面板不再横跳
+                    lp.gravity = (displayRotation() == 1 ? Gravity.RIGHT
+                            : Gravity.LEFT) | Gravity.CENTER_VERTICAL;
+                } else {
+                    // v123: 本分支仅覆盖 竖屏侧栏 (pos = 存储方位) + 横屏
+                    // 底部存储 (landBottom); 竖屏开设定面板保持 v51 沉底
+                    // 联动, landBottom 恒贴旋转方向缘不挪位 (v120 同式)
+                    lp.gravity = (pos == 1 ? Gravity.LEFT : Gravity.RIGHT)
+                            | (sinkForSheet && !landBottom ? Gravity.BOTTOM
+                            : Gravity.CENTER_VERTICAL);
+                }
 
                 // v25: 侧栏内边距收紧 (分页栏/列表间距更紧凑)
                 setPadding(dp(3), dp(3), dp(3), dp(3));
@@ -1561,13 +1433,8 @@ public final class PanelRoot extends FrameLayout {
                 contentRow.setPadding(dp(3), dp(4), dp(5), dp(6));
                 strip.setVisibility(View.VISIBLE);
                 strip.setVertical(true);
-                strip.setShowPlus(!plusSuppressed);
-                // v93: 横屏底部模式 (侧栏排版 2x4) = 加号挂在 分页栏列尾
-                // (跟分页栏放一列, 页签之后); 竖屏侧栏保持 外缘动作列
-                // v95: 横屏底部模式加号改挂 分页栏列首 (分页栏上部, 页1
-                // 之前) —— 按反馈 "+" 应该在分页栏上部 (v93 的列尾撤除)
-                strip.setPlusAtEnd(false);
-                strip.setPlusAtTop(landBottom);
+                // v109: 分页栏 "+" (列首/列尾 挂载史 v93..v106) 随 "+"
+                // 显示取消一并退役 —— 两窗口入口 = 分页栏划动手势
                 strip.setCollapsed(false);
                 // v25: 侧栏分页栏更窄 (30..52dp, 间距更紧凑)
                 // v54: 分页栏与 应用列表行x列视口 对齐 —— 同高居中 (不再
@@ -1587,6 +1454,7 @@ public final class PanelRoot extends FrameLayout {
                 // 转置后全部行数取, 不再按 底部语义行高 钳制 —— 旧口径
                 // (rootAvail-60)/底部行高 在横屏短边下 少一行 (真机反馈);
                 // 面板恒全高, 全部行完整可见
+                // v118: landBottom 形态随 v114 口径恢复
                 int viewH = landBottom
                         ? AppGridView.contentHeight(ctx, viewRows0) + dp(4)
                         : Math.min(
@@ -1595,10 +1463,22 @@ public final class PanelRoot extends FrameLayout {
                 // v93: 页签列高钳制在面板可视内 (横屏底部模式视口高可能
                 // 超出短边) —— 页签列/列尾加号不再被面板下缘裁掉 (页签
                 // 全部完整可见); 网格视口仍按内容高 (4 行完整显示)
+                // v131: 页签列高 = 视口高 与 页签所需 取大 —— 行数缩小
+                // 后网格视口变短, 旧口径列高=视口高, 页签块高下限 22dp
+                // 放不下全部页签, 列尾页签被裁 (反馈 "侧栏面板下, 当我
+                // 把行数缩小, 分页栏分页数会减少": 行 4→1 实测 8 签只
+                // 剩 4 签)。现列高下限 = 每签 33dp (fitPillH 下限 22dp
+                // + 间距) + 6dp 头部, 页少时列底缘越过网格窗口下缘也恒
+                // 全部页签完整可见 (面板高本就含 railNeed 下限, 列恒落
+                // 在面板内; 上限 rootAvail-48dp 防极端短屏再溢出)
                 int stripH93 = landBottom
                         ? Math.min(viewH, rootAvail - dp(20)) : viewH;
+                int stripH131 = Math.max(stripH93,
+                        Math.min(rootAvail - dp(48),
+                                dp(6) + Math.max(1, Prefs.pageCount())
+                                        * dp(33) - dp(24)));
                 LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                        railW, stripH93);
+                        railW, stripH131);
                 // v57: 页签列顶部内缩 8dp —— 面板圆角不再裁掉 页1 上缘
                 slp.gravity = Gravity.TOP;
                 slp.topMargin = dp(8);
@@ -1629,7 +1509,13 @@ public final class PanelRoot extends FrameLayout {
                 // v91: 恢复 v88 —— 名称位/分页栏侧随旋转方向: 横屏底位
                 // 侧栏排版 逆时针 (ROTATION_90) = 分页栏在屏幕右缘、名称
                 // 居左; 顺时针 = 分页栏在左缘、名称居右; 侧栏模式 = 存储方位
-                boolean stripRight = pos == 0
+                // v99: 页签列贴屏幕缘 (生效方位侧) —— 无坐标分支已死
+                // v100: 回退 v95 —— 横屏底部模式 = 分页栏随旋转方向;
+                // 竖屏侧栏 = 存储方位 (pos 在竖屏 = 存储值)
+                // v118: landBottom 恢复 (随旋转方向, v114 同语)
+                // v123: 恢复 v100/v119 口径 —— 横屏底部模式 (landBottom)
+                // 分页栏随旋转方向; 竖屏侧栏 = 存储方位 (pos 即存储值)
+                boolean stripRight = landBottom
                         ? displayRotation() == 1 : pos == 2;
                 if (stripRight) {
                     glp.leftMargin = 0;
@@ -1661,13 +1547,16 @@ public final class PanelRoot extends FrameLayout {
                 // v91: 横屏底部模式 = 侧栏排版贴侧边纵向全高 (上轮 铺满
                 // 诉求) —— 高度恒 MATCH (网格视口仍按内容高钳制, 不足
                 // 处网格内建滚动); 竖屏侧栏高度按内容 (v88)
+                // v118: landBottom 恢复 (v114 同语)
                 lp.height = landBottom
                         ? ViewGroup.LayoutParams.MATCH_PARENT : h;
                 try {
                     // v54: 页签预算 = 视口高 (与列表窗口同高, 页签多时
                     // 自动收缩块高保全部可见); v93: 按钳制后的列高量取
                     // (列尾加号另在 fitPillH 内预留占位)
-                    strip.setRailBudget(stripH93 - dp(8));
+                    // v131: 预算随列高兜底 (stripH131) —— 行数缩小后
+                    // 页签列不再按视口裁页, 全部页签恒完整可见
+                    strip.setRailBudget(stripH131 - dp(8));
                 } catch (Throwable t2) {
                     strip.setRailBudget(h - dp(24));
                 }
@@ -1694,15 +1583,7 @@ public final class PanelRoot extends FrameLayout {
                 } catch (Throwable tE) {
                     // 不崩
                 }
-                // v54: 动作列悬浮面板外缘 (居右在列表左, 居左在列表右)
-                // v93: 横屏底部模式 (侧栏排版) 加号改挂在 分页栏列尾
-                // (PageStrip plusAtEnd, 跟分页栏放一列), 不再挂面板内缘
-                // 动作层; 竖屏侧栏保持 外缘动作列 (v88)
-                if (landBottom) {
-                    detachActions();
-                } else {
-                    attachActionsOverlay(false, lp.width, h, -1);
-                }
+                // v109: 外缘动作列已随 "+" 取消撤除 (分页栏只剩页签列)
             }
             setLayoutParams(lp);
             // v89: 旋转包装层刚体化 (转置占位 + ±90° 贴原物理边; 非刚体态
@@ -1801,18 +1682,36 @@ public final class PanelRoot extends FrameLayout {
         }
     }
 
-    /** 面板高度贴合内容 (底部模式; v25 复用: 只补视口行的裁切亏空,
+    /** 面板高度贴合内容 (v25 复用: 只补视口行的裁切亏空,
      *  不随溢出行拉伸 —— 溢出行靠网格内建滚动到达; v89 刚体态全高
-     *  不再补高) */
+     *  不再补高; v127 参与面扩至 横屏居左/右横条, 应得高含行间 6dp) */
     private void growToFit() {
         try {
-            if (homePos != 0 || Prefs.engineMode() == 1
-                    || fullLandscape()) {
+            if (Prefs.engineMode() == 1 || fullLandscape()) {
+                return;
+            }
+            // v127: 参与面 = 底部排版横条 (chromeSide=false: 竖屏底栏 +
+            // 横屏居左/右横条) 与 landBottom 全高列 (chromeSide=true 且
+            // 存储居下); 竖屏侧栏 (chromeSide=true 且存储居左/右) 维持
+            // 原口径跳过; 悬浮窄条 (网格 GONE) 不参与 —— 旧口径
+            // homePos != 0 一刀切 return, 横屏居左/右横条永不补齐,
+            // 视口矮于内容时末行图标被下缘裁切 (反馈 "横屏状态我把图标
+            // 调到最大，面板宽度也应该拉伸")
+            if (chromeSide && homePos != 0) {
+                return;
+            }
+            if (floating || grid.getVisibility() != View.VISIBLE) {
                 return;
             }
             // 只补“视口行数对应的应得高度”与当前网格实高的差
-            int rows = Math.max(1, Prefs.matrixRows());
-            int want = AppGridView.contentHeight(ctx, rows);
+            // v127: 应得高按实际行结构量 —— 行数取当前排版物理行数
+            // gridRows(), 含 首行上距 4dp + 行高 x 行数 + 行间 6dp x
+            // (行数-1); contentHeight 不含行间 6dp, 图标满幅时差值
+            // 正好吃进末行图标 (底部/横条同语)
+            int rowH127 = AppGridView.rowHeightPx(ctx);
+            int rows127 = Math.max(1, gridRows());
+            int want = rowH127 * rows127 + dp(4)
+                    + Math.max(0, rows127 - 1) * dp(6);
             int deficit = want - grid.getHeight();
             if (deficit <= dp(2)) {
                 return;

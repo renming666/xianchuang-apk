@@ -26,8 +26,10 @@ import java.util.List;
 /**
  * + 号弹出面板 (舷窗): 三页签 应用 / 快捷方式 / 网页。
  * - 应用: 全部可启动应用 (隐藏表过滤) 网格, 点选即加入当前页;
- * - 快捷方式: 双路读取 (LauncherApps + 清单静态回退) + 创建协议入口
- *   (系统 "应用程序快捷方式" 选择器, 意图快捷方式全系统可加);
+ * - 快捷方式: 双路读取 (LauncherApps + 清单静态回退; v114 清单路改
+ *   逐 Activity 解析 android.app.shortcuts, 桌面快捷方式如 微信扫一扫
+ *   /Via 书签/酷安搜索 得以列出; 行文案 = 宿主应用 · 快捷方式名)
+ *   + 创建协议入口 (系统 "应用程序快捷方式" 选择器, 意图快捷方式全系统可加);
  * - 网页: 名称 + 网址 -> 加入当前页 (点击用浏览器打开, 长按小窗)。
  */
 public final class AddPanel extends FrameLayout {
@@ -52,6 +54,13 @@ public final class AddPanel extends FrameLayout {
     private int sub;
     private int accent = 0xFF4A90D9;
     private int dark;
+    /** v134: 果冻边角入场 —— 四角当前圆度 (px, 轮廓 provider 每帧读取;
+     *  静态时 = 原口径 22dp; float[8] = Path.addRoundRect(RectF, radii,
+     *  dir) 的 TLx,TLy,TRx,TRy,BRx,BRy,BLx,BLy) */
+    private final float[] jellyR = new float[8];
+    private final android.graphics.RectF jellyRect =
+            new android.graphics.RectF();
+    private final android.graphics.Path jellyPath = new android.graphics.Path();
     /** v72: 应用页多选 —— 点行勾选, 底栏一次加入全部选中项 */
     private final java.util.LinkedHashSet<String> selected =
             new java.util.LinkedHashSet<String>();
@@ -134,11 +143,19 @@ public final class AddPanel extends FrameLayout {
         buildBody();
         setOnApplyWindowInsetsListener(null);
         sheet.setClipToOutline(true);
+        // v134: 轮廓圆度改由 jellyR 驱动 (入场果冻逐帧改角, 静态恒 22dp
+        // 原口径); invalidateOutline 触发重查询
+        java.util.Arrays.fill(jellyR, dpf(22));
         sheet.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
             public void getOutline(View view, android.graphics.Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
-                        dpf(22));
+                // Outline 无 圆角数组重载 (仅单半径) —— 凸圆角矩形轮廓
+                // 经 Path.addRoundRect(RectF, radii, dir) + setConvexPath
+                jellyPath.reset();
+                jellyRect.set(0, 0, view.getWidth(), view.getHeight());
+                jellyPath.addRoundRect(jellyRect, jellyR,
+                        android.graphics.Path.Direction.CW);
+                outline.setConvexPath(jellyPath);
             }
         });
     }
@@ -170,6 +187,71 @@ public final class AddPanel extends FrameLayout {
         setAlpha(0f);
         animate().alpha(1f).setDuration(120).start();
         sheet.setTranslationY(0f);
+        // v134: 果冻边角入场 (反馈 "面板分页栏划动打开的两弹窗增加果冻
+        // 边角入场动画") —— sheet 有 22dp 轮廓裁切, 背景圆角不可见, 故
+        // 果冻改在 轮廓圆度 上逐帧驱动 (四角 90° 相位差追逐 + 指数衰减,
+        // 静态恒回 22dp 原口径), 本体沿底缘轴挤压回弹; 布局就位后启动
+        sheet.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    java.util.Arrays.fill(jellyR, dpf(22));
+                    android.animation.ValueAnimator a =
+                            android.animation.ValueAnimator.ofFloat(0f, 1f);
+                    a.setDuration(640);
+                    a.addUpdateListener(
+                            new android.animation.ValueAnimator.AnimatorUpdateListener() {
+                        @Override
+                        public void onAnimationUpdate(
+                                android.animation.ValueAnimator an) {
+                            try {
+                                float t = (Float) an.getAnimatedValue();
+                                float decay = (float) Math.exp(-3.4 * t);
+                                // 本体果冻: 贴底 pivot, 纵轴挤压-回弹, 横轴反相
+                                float wob = (float) Math.sin(t * Math.PI * 2.6);
+                                sheet.setPivotX(sheet.getWidth() * 0.5f);
+                                sheet.setPivotY(sheet.getHeight());
+                                sheet.setScaleY(1f + 0.042f * decay * wob);
+                                sheet.setScaleX(1f - 0.026f * decay * wob);
+                                // 边角果冻: 四角圆度异相追逐 (22dp ± 追逐摆),
+                                // 衰减回 22dp 原口径, 不跳变; 钳半幅内保凸
+                                float r0 = dpf(22);
+                                float halfMin = Math.min(sheet.getWidth(),
+                                        sheet.getHeight()) * 0.5f - 1f;
+                                for (int i = 0; i < 4; i++) {
+                                    float ph = (float) (t * Math.PI * 4.0
+                                            + i * Math.PI / 2.0);
+                                    float ri = r0 + r0 * 1.35f * decay
+                                            * (float) Math.sin(ph);
+                                    ri = Math.max(0f, Math.min(ri, halfMin));
+                                    jellyR[i * 2] = ri;
+                                    jellyR[i * 2 + 1] = ri;
+                                }
+                                sheet.invalidateOutline();
+                            } catch (Throwable t2) {
+                                // 不崩
+                            }
+                        }
+                    });
+                    a.addListener(new android.animation.AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(android.animation.Animator an) {
+                            try {
+                                sheet.setScaleX(1f);
+                                sheet.setScaleY(1f);
+                                java.util.Arrays.fill(jellyR, dpf(22));
+                                sheet.invalidateOutline();
+                            } catch (Throwable t3) {
+                                // 不崩
+                            }
+                        }
+                    });
+                    a.start();
+                } catch (Throwable tJ) {
+                    // 不崩: 动画失败不影响打开
+                }
+            }
+        });
     }
 
     /** 软键盘弹出: 底缘上移 (面板整体抬到键盘之上) */
@@ -346,11 +428,17 @@ public final class AddPanel extends FrameLayout {
         int ok = 0;
         int dup = 0;
         String last = null;
+        int movedTo = -1;
         for (String key : new java.util.ArrayList<String>(selected)) {
             try {
-                if (AppRepo.addItem(ctx, page, key, rows(), cols())) {
+                // v113: 页满自动顺延 —— 每项按当时的空位逐页落位
+                int dst = AppRepo.autoFlowPage(ctx, page, rows(), cols());
+                if (AppRepo.addItem(ctx, dst, key, rows(), cols())) {
                     ok++;
                     last = key;
+                    if (dst != page) {
+                        movedTo = dst;
+                    }
                 } else {
                     dup++;
                 }
@@ -361,6 +449,11 @@ public final class AddPanel extends FrameLayout {
         String msg = ok > 0 ? LangKit.f("已添加 {0} 个应用", ok)
                 + (dup > 0 ? LangKit.f(" ({0} 个已在列表)", dup) : "")
                 : LangKit.t("所选应用均已在列表中");
+        if (movedTo >= 0 && movedTo != page) {
+            msg = LangKit.f("{0} 已满，已加入 {1}",
+                    Prefs.pageName(page), Prefs.pageName(movedTo))
+                    + " · " + msg;
+        }
         Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show();
         selected.clear();
         if (last != null) {
@@ -467,11 +560,27 @@ public final class AddPanel extends FrameLayout {
                 }
             }));
         }
-        // 二、应用快捷方式 (静态清单解析 + LauncherApps; 后者需默认桌面)
+        // 二、应用快捷方式 (静态清单解析 + LauncherApps; 后者需默认桌面)。
+        // v114: 行文案改 "宿主应用 · 快捷方式名" (微信 · 扫一扫) ——
+        // 清单路修复后各应用的桌面快捷方式大量出现, 纯快捷名难以辨认归属;
+        // 加入面板后项名仍用纯快捷名 (与桌面习惯一致)
+        final java.util.HashMap<String, String> appNames =
+                new java.util.HashMap<String, String>();
+        try {
+            for (AppRepo.App a : AppRepo.apps(ctx)) {
+                appNames.put(a.pkg, a.label);
+            }
+        } catch (Throwable tN) {
+            // 保底: 行文案退回纯快捷名
+        }
         final List<AppRepo.ShortRef> list = AppRepo.shortRefs(ctx);
         for (int i = 0; i < list.size(); i++) {
             final AppRepo.ShortRef ref = list.get(i);
-            col.addView(refRow(AppRepo.shortcutRefIcon(ctx, ref), ref.label,
+            String host = appNames.get(ref.pkg);
+            String show = (host == null || host.length() == 0
+                    || ref.label == null || ref.label.startsWith(host))
+                    ? ref.label : host + " · " + ref.label;
+            col.addView(refRow(AppRepo.shortcutRefIcon(ctx, ref), show,
                     new OnClickListener() {
                         @Override
                         public void onClick(View v) {
@@ -650,10 +759,18 @@ public final class AddPanel extends FrameLayout {
     /** 加入当前页 (去重) 并关闭, 回调项键供网格高亮定位; 全程容错 (失败可见) */
     private void add(String key, String label) {
         try {
-            boolean ok = AppRepo.addItem(ctx, page, key, rows(), cols());
-            Toast.makeText(ctx, ok ? LangKit.f("已添加 {0}", label)
-                    : LangKit.f("已在列表中: {0}", label),
-                    Toast.LENGTH_SHORT).show();
+            // v113: 页满自动顺延 —— 目标页已满时落后续首个有空位的页
+            int dst = AppRepo.autoFlowPage(ctx, page, rows(), cols());
+            boolean ok = AppRepo.addItem(ctx, dst, key, rows(), cols());
+            if (ok && dst != page) {
+                Toast.makeText(ctx, LangKit.f("{0} 已满，已加入 {1}",
+                        Prefs.pageName(page), Prefs.pageName(dst)),
+                        Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(ctx, ok ? LangKit.f("已添加 {0}", label)
+                        : LangKit.f("已在列表中: {0}", label),
+                        Toast.LENGTH_SHORT).show();
+            }
             host.onAdded(key);
             dismiss();
             // v39: 网址项后台识别网站描述 + 图标 (名称保留用户所取)

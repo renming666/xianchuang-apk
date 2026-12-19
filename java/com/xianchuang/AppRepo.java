@@ -33,10 +33,13 @@ import java.util.Set;
  * 轻应用仓库 + 页项模型 (舷窗 v11):
  * - 页项 (显式排布, 每行一项): "a:包名" 应用 / "s:包名/快捷方式id" 快捷方式 /
  *   "w:名称|网址" 网页; 页项为空 = 全部应用按容量自动切片 (兼容初始状态);
- * - 快捷方式: LauncherApps 全量查询 (需为默认桌面; 失败列表为空);
+ * - 快捷方式: 双路读取 —— LauncherApps 全量查询 (需为默认桌面; 失败
+ *   静默) + 清单静态回退 (解析各应用 启动 Activity 的 android.app.shortcuts
+ *   meta-data 资源 XML; v114 由 ApplicationInfo 级改到 Activity 级,
+ *   微信扫一扫/Via 书签/酷安搜索 等 桌面快捷方式 得以列出);
  * - 前景覆盖: v 描摹 SVG / s 云端 SVG / t 文本字体 -> 形状蒙形上的矢量前景;
  * - 图标蒙形: 圆盘 / 月门 / 圭锥 / 卷轴 / 星辰 / 香菱 / 珑方 / 蜂巢 / 四瓣 /
- *   千瓣 / 云朵 / 桃符 / 浮梦 / 纸鸢 / 折扇 / 灯笼 / 瓦当 / 拼图 (v64 无枕风)。
+ *   千瓣 / 云朵 / 桃符 / 浮梦 / 纸鸢 / 折扇 / 灯笼 / 拼图 (v64 无枕风, v98 无瓦当)。
  */
 public final class AppRepo {
 
@@ -405,10 +408,42 @@ public final class AppRepo {
                 // 非默认桌面 / 系统限制: 走清单回退
             }
         }
-        // 路二: 清单静态快捷方式解析 (无需默认桌面)
+        // 路二: 清单静态快捷方式解析 (无需默认桌面)。
+        // v114 根因修复: <meta-data android:name="android.app.shortcuts">
+        // 按 AOSP 规范声明在 处理 ACTION_MAIN/LAUNCHER 的 <activity>
+        // 节点内 (ActivityInfo.metaData), 而非 <application> 节点 ——
+        // v113 只查 ApplicationInfo.metaData, 故 微信扫一扫/Via 书签/
+        // 酷安搜索 等 桌面快捷方式 全部落空。现逐 Activity 查 metaData,
+        // <application> 级保留兜底 (同键 seen 去重, 双保险)。
         try {
             PackageManager pm = c.getPackageManager();
             for (App a : apps(c)) {
+                try {
+                    android.content.pm.PackageInfo pi = pm.getPackageInfo(
+                            a.pkg, PackageManager.GET_ACTIVITIES
+                                    | PackageManager.GET_META_DATA);
+                    if (pi != null && pi.activities != null) {
+                        for (android.content.pm.ActivityInfo at : pi.activities) {
+                            if (at == null || at.metaData == null) {
+                                continue;
+                            }
+                            Object o = at.metaData.get("android.app.shortcuts");
+                            if (o instanceof Integer) {
+                                try {
+                                    android.content.res.Resources res =
+                                            pm.getResourcesForApplication(a.pkg);
+                                    parseManifestShortcuts(c, a.pkg, res,
+                                            ((Integer) o).intValue(), seen, out);
+                                } catch (Throwable t3) {
+                                    // 单应用失败不影响其余
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable t2) {
+                    // 单应用失败不影响其余
+                }
+                // <application> 级 meta-data 兜底 (个别应用非标准声明)
                 try {
                     android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(
                             a.pkg, PackageManager.GET_META_DATA);
@@ -416,12 +451,13 @@ public final class AppRepo {
                         continue;
                     }
                     Object o = ai.metaData.get("android.app.shortcuts");
-                    if (!(o instanceof Integer)) {
-                        continue;
+                    if (o instanceof Integer) {
+                        android.content.res.Resources res =
+                                pm.getResourcesForApplication(ai);
+                        parseManifestShortcuts(c, a.pkg, res,
+                                ((Integer) o).intValue(), seen, out);
                     }
-                    android.content.res.Resources res = pm.getResourcesForApplication(ai);
-                    parseManifestShortcuts(c, a.pkg, res, (Integer) o, seen, out);
-                } catch (Throwable t2) {
+                } catch (Throwable t4) {
                     // 单应用失败不影响其余
                 }
             }
@@ -696,6 +732,35 @@ public final class AppRepo {
     }
 
     // ================= 页项 =================
+
+    /**
+     * v113: 页满自动顺延 —— 目标页已有项达到 行x列 容量时, 新项落到
+     * 后续第一个有空位的页; 全满回落原页 (原页滚动显示, 与 v46 一致:
+     * 绝不挤动已有项)。应用/网页/快捷方式 同规 ("为网站也添加分页效果")。
+     *
+     * @return 实际建议落页
+     */
+    public static int autoFlowPage(Context c, int page, int rows, int cols) {
+        try {
+            int cap = Math.max(1, rows * cols);
+            if (pageItems(c, page, rows, cols).size() < cap) {
+                return page;
+            }
+            for (int q = page + 1; q < Prefs.pageCount(); q++) {
+                try {
+                    if (pageItems(c, q, rows, cols).size() < cap) {
+                        return q;
+                    }
+                } catch (Throwable tQ) {
+                    // 读失败视作有空位, 落入后仍走 addItem 物化链
+                    return q;
+                }
+            }
+        } catch (Throwable t) {
+            // 容错: 恒回落原页
+        }
+        return page;
+    }
 
     /** 最近一次页项解析异常 (诊断用, 空串 = 正常) */
     public static volatile String lastItemsError = "";
@@ -1863,6 +1928,44 @@ public final class AppRepo {
         return host;
     }
 
+    /**
+     * 网站本体网址 (v135): 导入网址时识别 "本体" —— 只保留
+     * scheme://host[:port], 剥掉路径/查询/片段。反馈 "从网站内部导入其
+     * 后缀索引, 识别不出本体 (https://xiangqi.one 是网站本体, 导入
+     * https://xiangqi.one/zh/learn/welcome?mode=tutorial 后未添加为本体
+     * 书签)": 深链归一到本体后, 以本体网址建项/抓取描述与图标, 同站
+     * 不同深链恒去重到同一本体书签。
+     *
+     * 无 scheme 先补 https://; 解析失败回落 stripTracking 原样 (不误伤)。
+     */
+    public static String siteOrigin(String u) {
+        if (u == null) {
+            return u;
+        }
+        u = ensureWebScheme(u.trim());
+        try {
+            android.net.Uri uri = android.net.Uri.parse(u);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null || host.length() == 0) {
+                return stripTracking(u);
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append(scheme.toLowerCase(java.util.Locale.US))
+                    .append("://")
+                    .append(host.toLowerCase(java.util.Locale.US));
+            int port = uri.getPort();
+            boolean def = (port == 80 && "http".equalsIgnoreCase(scheme))
+                    || (port == 443 && "https".equalsIgnoreCase(scheme));
+            if (port > 0 && !def) {
+                sb.append(':').append(port);
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return stripTracking(u);
+        }
+    }
+
     // ---------- v62: 精简网址 (去追踪参数 / 去前缀 / 去尾斜杠) ----------
 
     /** 追踪参数集 (命中即剥): 常见 统计/归因/分享回传 键 —— 只收纯追踪键
@@ -2026,8 +2129,11 @@ public final class AppRepo {
                 Paint pp = new Paint(Paint.ANTI_ALIAS_FLAG);
                 pp.setColor(bg);
                 pcv.drawRect(0, 0, size, size, pp);
+                // v98: 快捷方式底板传 fgAvoid=null —— 底板满幅无前景可避,
+                // v97 误把满幅不透明底板当前景 DST_OUT 全擦, 纹路全灭;
+                // 真实前景由下方前景层后绘, 纹路天然在其之下 (绕过前景)
                 disc = StyleKit.transformSquare(plate, shape, style, pattern,
-                        bg, jr, jc, jrows, jcols);
+                        bg, jr, jc, jrows, jcols, null);
                 if (disc == null) {
                     disc = StyleKit.maskShape(plate, shape, bg,
                             jr, jc, jrows, jcols);
@@ -2170,7 +2276,16 @@ public final class AppRepo {
             Glyphs.shapePath(clip, size, iconStyle, jr, jc, jrows, jcols);
             cv.save();
             cv.clipPath(clip);
-            cv.drawColor(bg);
+            // v135: 前景底板先走 风格/纹路 管线 (texturedPlate) —— 纹路只落
+            // 底板/留白处, 字形浮在其上 (此前恒纯色底板, 纹路被绕过)
+            Bitmap plateBmp = StyleKit.texturedPlate(size, iconStyle,
+                    Prefs.iconStyle2(), Prefs.pattern(), bg, jr, jc,
+                    jrows, jcols);
+            if (plateBmp != null) {
+                cv.drawBitmap(plateBmp, 0, 0, null);
+            } else {
+                cv.drawColor(bg);
+            }
             boolean whole = fg.charAt(0) == 'i';
             // v29: 前景占比接入 (比例属·前景, 默认 100 = 原观感)
             // v61: 恢复 v36 盘占比 —— v53 的 矢量前景满幅 (1.0) 令 墨色
@@ -2300,19 +2415,12 @@ public final class AppRepo {
             }
             // v29: 前景底板同走 风格/纹路 全管线 (修 "应用快捷方式切换
             // 风格、纹路选项不生效" —— 自设前景的底板此前恒是扁平色盘)
-            // v80: 贯通拼图坐标 (transformCachedCoords), 底板收边与
-            // 行列咬合同链, 不再被裁回默认散块
-            try {
-                Bitmap styled = StyleKit.transformCachedCoords(bmp, iconStyle,
-                        Prefs.iconStyle2(), Prefs.pattern(),
-                        jr, jc, jrows, jcols);
-                if (styled != null) {
-                    return new BitmapDrawable(c.getResources(), styled);
-                }
-            } catch (Throwable tSt) {
-                // 回落扁平版
-            }
-            return new BitmapDrawable(c.getResources(), bmp);
+            // v135: 底板纹路已由 texturedPlate 垫在字形之下, 不再对
+            // 字形+底板合成图二次叠纹 (二次叠加会把纹路压到字形上)
+            Bitmap tfg = StyleKit.trimToShape(bmp, iconStyle, jr, jc,
+                    jrows, jcols);
+            return new BitmapDrawable(c.getResources(),
+                    tfg != null ? tfg : bmp);
         } catch (Throwable t) {
             return null;
         }
@@ -2354,7 +2462,15 @@ public final class AppRepo {
             Glyphs.shapePath(clip, size, shape, jr, jc, jrows, jcols);
             cv.save();
             cv.clipPath(clip);
-            cv.drawColor(bg);
+            // v135: 首字牌底板同走 风格/纹路 管线 (texturedPlate),
+            // 首字浮在其上 (此前恒纯色底板, 纹路被绕过)
+            Bitmap plateBmp = StyleKit.texturedPlate(size, shape, style,
+                    pattern, bg, jr, jc, jrows, jcols);
+            if (plateBmp != null) {
+                cv.drawBitmap(plateBmp, 0, 0, null);
+            } else {
+                cv.drawColor(bg);
+            }
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setColor(ink);
             p.setTextSize(size * 0.52f);
@@ -2366,16 +2482,10 @@ public final class AppRepo {
                     - (fm.ascent + fm.descent) / 2f;
             cv.drawText(firstGlyph(label), size / 2f, ty, p);
             cv.restore();
-            try {
-                Bitmap out = StyleKit.transformCachedCoords(b, shape, style,
-                        pattern, jr, jc, jrows, jcols);
-                if (out != null) {
-                    return out;
-                }
-            } catch (Throwable t) {
-                // 回落未雕纹版本
-            }
-            return b;
+            // v135: 底板纹路已由 texturedPlate 垫在首字之下, 不再对
+            // 首字+底板合成图二次叠纹 (二次叠加会把纹路压到首字上)
+            Bitmap tfg = StyleKit.trimToShape(b, shape, jr, jc, jrows, jcols);
+            return tfg != null ? tfg : b;
         } catch (Throwable t) {
             return letterBitmap(c, label);
         }
@@ -2455,7 +2565,17 @@ public final class AppRepo {
                 Glyphs.shapePath(clip, size, style, jr, jc, jrows, jcols);
                 cv.save();
                 cv.clipPath(clip);
-                cv.drawColor(bg);
+                // v135: 前景底板先走 风格/纹路 管线 (texturedPlate) ——
+                // 纹路只落底板/留白处, 前景图形浮在其上 (此前恒纯色底板,
+                // 纹路被绕过; 反馈 香菱/桃符/纸鸢/折扇/灯笼 纹路不渲染)
+                Bitmap plateBmp = StyleKit.texturedPlate(size, style,
+                        Prefs.iconStyle2(), Prefs.pattern(), bg, jr, jc,
+                        jrows, jcols);
+                if (plateBmp != null) {
+                    cv.drawBitmap(plateBmp, 0, 0, null);
+                } else {
+                    cv.drawColor(bg);
+                }
                 boolean whole = fg.charAt(0) == 'i';
                 // v61: 同 foregroundDrawable 回 v36 盘占比 (矢量 0.76 /
                 // 文本 0.70) —— 页色底板 恒露一圈, 前景图形 居中缩在盘心;
@@ -4456,7 +4576,7 @@ public final class AppRepo {
     /**
      * 网页图标 (v64): 非圆盘形状下 页色底板 + favicon 缩在盘心 (0.78),
      * 整枚按所选形状裁形 —— favicon 自带透明底/圆形本体时仍能看出
-     * 拼图/瓦当等形状 (修 "切拼图后 应用方形、网址圆形")。
+     * 拼图等形状 (修 "切拼图后 应用方形、网址圆形"; v98 瓦当移除)。
      */
     private static Drawable webPlateIcon(Context c, android.graphics.Bitmap site,
                                          int style, int jr, int jc,
@@ -4468,7 +4588,17 @@ public final class AppRepo {
         Glyphs.shapePath(clip, size, style, jr, jc, jrows, jcols);
         cv.save();
         cv.clipPath(clip);
-        cv.drawColor(Prefs.pageColor(c, Prefs.curTab()) | 0xFF000000);
+        // v135: 网页底板同走 风格/纹路 管线 (texturedPlate), favicon
+        // 浮在其上 (此前恒纯色底板, 纹路被绕过)
+        Bitmap plateBmp = StyleKit.texturedPlate(size, style,
+                Prefs.iconStyle2(), Prefs.pattern(),
+                Prefs.pageColor(c, Prefs.curTab()) | 0xFF000000,
+                jr, jc, jrows, jcols);
+        if (plateBmp != null) {
+            cv.drawBitmap(plateBmp, 0, 0, null);
+        } else {
+            cv.drawColor(Prefs.pageColor(c, Prefs.curTab()) | 0xFF000000);
+        }
         float inner = size * 0.78f;
         // v80: 浮梦 favicon 中心落 云朵身 0.39s (同前景口径)
         float off = (size - inner) / 2f;
@@ -4499,8 +4629,17 @@ public final class AppRepo {
         Glyphs.shapePath(clip, size, style, jr, jc, jrows, jcols);
         cv.save();
         cv.clipPath(clip);
-        p.setColor(0xFF4A90D9);
-        cv.drawRect(0, 0, size, size, p);
+        // v135: 网页兜底底板同走 风格/纹路 管线 (texturedPlate), 地球
+        // 浮在其上 (此前恒纯色底板, 纹路被绕过)
+        Bitmap plateBmp = StyleKit.texturedPlate(size, style,
+                Prefs.iconStyle2(), Prefs.pattern(), 0xFF4A90D9,
+                jr, jc, jrows, jcols);
+        if (plateBmp != null) {
+            cv.drawBitmap(plateBmp, 0, 0, null);
+        } else {
+            p.setColor(0xFF4A90D9);
+            cv.drawRect(0, 0, size, size, p);
+        }
         p.setColor(0xFFF4F8FC);
         p.setStyle(Paint.Style.STROKE);
         float stw = size * 0.06f;

@@ -16,15 +16,26 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 
 /**
- * 专属音效 (assets/sfx/*.flac, 构建期合成, 共 9 枚 t1..t9):
- *   设定页签 "水花" 复用 t9 泉滴石上, "+" 弹出复用 t2 轻拨双弦 (不额外多两枚);
- *   t1..t9 = 主页分页栏点击分页签的九种古筝主题音 (每页一音):
+ * 专属音效 (assets/sfx/*.flac, 构建期合成, 共 18 枚 t1..t9 + o1..o9):
+ *   设定页签 "水花" 复用 t9 泉滴石上 ("+" 弹出复用 t2 轻拨双弦, 入口
+ *   v109 撤除后 plusS 保留备用, 不额外多两枚);
+ *   t1..t9 = 主页分页栏点击分页签的九种 三分损益五音主题音 (v87, 每页
+ *   一音; v110 按反馈明确回退口径 —— 点击恒响本系, v109 划动反馈不再
+ *   劫持点击):
  *     t1 水淹没 (流水琶音) / t2 翻阅书卷 (轻拨双弦) / t3 轱辘滚滚 (轮指滚奏) /
  *     t4 竹林轻拂 (拂弦上行) / t5 风落山谷 (下行滑落) / t6 鸟鸣啾啾 (高音泛音啁啾) /
  *     t7 水止波平 (余音平波) / t8 鲸落 (低音长沉) / t9 泉滴石上 (稀疏泛音水滴 + 回响)。
+ *   o1..o9 = 分页栏划动手势的 古代管弦—箜篌音 (v109 引入, v110 重制,
+ *   v111 按反馈柔和化重生成, 每页一音): 物理建模拨弦 (Karplus-Strong +
+ *   三角形初始位移, 基音全程主导) + 双排弦微失谐 (箜篌多弦共鸣缓拍)
+ *   + 琴体共振; v111 柔和口径: 靠弦点位段 0.15→0.24 (音色更圆润),
+ *   噪声激励减半 0.10, 低通 6.8k→4.8kHz, 起振斜坡 3ms→16ms 余弦,
+ *   响度 hit120 0.28→0.195 (约-3.1dB) —— 柔而不抢点击音;
+ *   五声音阶九级上行 (C4..G5); 手指沿分页栏划过胶囊时逐枚起音
+ *   (液态果冻摆动伴随), 与点击的三分损益音分通道独立节流, 互不挤占。
  *
  * v45: 音频资产由 WAV 换为 FLAC (体积减半)。SoundPool 不吃 FLAC, 故启动时
- * 后台用 MediaExtractor + MediaCodec 把九枚 FLAC 解成 16bit PCM 缓存, 播放时
+ * 后台用 MediaExtractor + MediaCodec 把 FLAC 解成 16bit PCM 缓存, 播放时
  * 以 AudioTrack (MODE_STATIC) 直灌 —— 仍是低延迟即点即响, 全程 Throwable 包裹,
  * 解码/播放失败静默不影响操作。
  *
@@ -36,7 +47,7 @@ public final class Sfx {
 
     private static final int PAGE_SOUNDS = 9;
 
-    /** 九页古筝主题音名 (按页序, 超出回环) */
+    /** 九页三分损益五音主题音名 (按页序, 超出回环) */
     public static final String[] PAGE_SOUND_NAMES = {
             "水淹没", "翻阅书卷", "轱辘滚滚", "竹林轻拂", "风落山谷",
             "鸟鸣啾啾", "水止波平", "鲸落", "泉滴石上"
@@ -58,9 +69,13 @@ public final class Sfx {
     private static Sound tabS;
     private static Sound plusS;
     private static final Sound[] pageS = new Sound[PAGE_SOUNDS];
+    /** v109 引入 / v110 重制 / v111 柔和化: 分页栏划动手势的箜篌音 (o1..o9, 每页一音) */
+    private static final Sound[] orchS = new Sound[PAGE_SOUNDS];
     private static volatile boolean loaded;
     private static boolean started;
     private static long lastAt;
+    /** 管弦音独立节流时钟 (划动扫过逐枚起音, 不被点击音 90ms 节流挤占) */
+    private static long lastAtOrch;
     private static final Handler H = new Handler(Looper.getMainLooper());
 
     private Sfx() {
@@ -80,10 +95,11 @@ public final class Sfx {
                     plusS = decode(app, "sfx/t2.flac");
                     for (int i = 0; i < PAGE_SOUNDS; i++) {
                         pageS[i] = decode(app, "sfx/t" + (i + 1) + ".flac");
+                        orchS[i] = decode(app, "sfx/o" + (i + 1) + ".flac");
                     }
                     boolean any = tabS != null || plusS != null;
                     for (int i = 0; i < PAGE_SOUNDS && !any; i++) {
-                        any = pageS[i] != null;
+                        any = pageS[i] != null || orchS[i] != null;
                     }
                     loaded = any;
                 } catch (Throwable t) {
@@ -233,16 +249,45 @@ public final class Sfx {
         play(plusS);
     }
 
+    /**
+     * v109 引入 / v110 重制箜篌音色 / v111 柔和化: 分页栏划动手势 ——
+     * 手指划过第 pageIdx 枚胶囊时起音 (o1..o9 回环); 独立 60ms 节流,
+     * 快速扫过也逐枚可闻。
+     */
+    public static void orch(Context c, int pageIdx) {
+        int i = pageIdx % PAGE_SOUNDS;
+        if (i < 0) {
+            i += PAGE_SOUNDS;
+        }
+        playOrch(orchS[i]);
+    }
+
     private static void play(Sound s) {
+        playImpl(s, 90L, false);
+    }
+
+    /** 箜篌音通道 (60ms 节流; 与点击音分时钟, 互不挤占) */
+    private static void playOrch(Sound s) {
+        playImpl(s, 60L, true);
+    }
+
+    private static void playImpl(Sound s, long gapMs, boolean orchChan) {
         try {
             if (s == null || !loaded || !Prefs.soundOn()) {
                 return;
             }
             long now = SystemClock.uptimeMillis();
-            if (now - lastAt < 90) {
-                return;
+            if (orchChan) {
+                if (now - lastAtOrch < gapMs) {
+                    return;
+                }
+                lastAtOrch = now;
+            } else {
+                if (now - lastAt < gapMs) {
+                    return;
+                }
+                lastAt = now;
             }
-            lastAt = now;
             int chMask = s.ch >= 2
                     ? AudioFormat.CHANNEL_OUT_STEREO
                     : AudioFormat.CHANNEL_OUT_MONO;

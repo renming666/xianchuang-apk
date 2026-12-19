@@ -405,8 +405,16 @@ public final class Prefs {
 
     /** v85: 渲染方位 —— 横屏时与存储方位互换 (底部→侧栏居右, 侧栏→底部):
      *  竖屏底部面板在横屏以侧栏排版呈现, 竖屏侧栏面板在横屏以底部排版
-     *  呈现 (存储值仍 = 竖屏方位, 方位属芯片选择不变; 旋转即互换) */
+     *  呈现 (存储值仍 = 竖屏方位, 方位属芯片选择不变; 旋转即互换)。
+     *  v97 曾全面撤接线 ("方位跨旋转不变"), v99 按反馈恢复接线 ——
+     *  "横屏底栏等于竖屏时的侧栏, 横屏侧栏等于竖屏底栏" */
     public static int effHomePos() {
+        // v104: 回退 v103 撤互换 —— v103 令 竖屏底部旋转后仍居底部、
+        // 竖屏侧栏旋转后仍居侧栏, 反馈 "面板位置都变了, 版本应该回退
+        // 到v102, 只改变+号位置"。恢复 v85/v99/v102 横屏互换 (底部↔侧
+        // 栏交叉): 竖屏底栏 横屏以侧栏排版呈现, 竖屏侧栏 横屏以底部
+        // 横条呈现; 存储值恒竖屏方位。本轮除 + 号位 (PanelRoot.dock)
+        // 外, 面板比例/位置与 v102 全同。
         int v = homePos();
         boolean land = android.content.res.Resources.getSystem()
                 .getConfiguration().orientation
@@ -427,15 +435,34 @@ public final class Prefs {
 
     // ---------- 视图 (主题 0=渐变 1=纯色; 右区取色 0=壁纸取色 1=自定义; 延伸 10..70) ----------
     // v35: 主题属全部分引擎存取 (轮盘用了纯色, 切面板不再跟着变)
+    // v105: 分引擎默认 —— 轮盘引擎 (@w) 默认 = 纯色 (1): 轮盘默认主题 =
+    // 节气 (solidTheme 17) 需 纯色门控 (v32 "九州/自设/节气盘底只在
+    // 纯色生效"), 默认 渐变 (0) 时轮盘盘底恒 页色圆盘, 节气档不生效;
+    // 面板引擎 (@p) 默认仍 渐变 (0)。旧档轮盘槽 渐变+太阳 (均旧默认,
+    // 未自选过) 一次性迁到 纯色+节气 (旗标 dg_wheel_term_default)。
     public static int themeMode() {
-        return clamp(riE("dg_theme_mode", 0), 0, 1);
+        return clamp(riE("dg_theme_mode", engineMode() == 1 ? 1 : 0), 0, 1);
     }
 
     /** 纯色底图档 (v21 七曜): 0..6 = 太阳/太阴/太白/岁星/辰星/荧惑/镇星,
      *  7 = 自设, 8..16 = 九州 (v29 冀/兖/青/徐/扬/荆/豫/梁/雍),
-     *  17 = 节气 (v55, 24 节气轮盘底图, 见 dg_term_idx) */
+     *  17 = 节气 (v55, 24 节气轮盘底图, 见 dg_term_idx)。
+     *  v105: 分引擎默认 —— 轮盘引擎 (@w) 默认 = 节气 (17) —— 按反馈
+     *  "轮盘引擎默认是节气主题"; 面板引擎 (@p) 默认仍 太阳 (0)。旧档
+     *  轮盘槽已按旧默认播种 0 (太阳) 的, 一次性迁到 节气 (旗标
+     *  dg_wheel_term_default; 用户自选 1..7 不动)。 */
     public static int solidTheme() {
-        int v = clamp(riE("dg_solid_theme", 0), 0, 17);
+        boolean wheel = engineMode() == 1;
+        int v = clamp(riE("dg_solid_theme", wheel ? 17 : 0), 0, 17);
+        if (wheel && !rb("dg_wheel_term_default", false)
+                && v == 0 && themeMode() == 0) {
+            // v105: 轮盘槽 = 旧默认 (渐变 + 太阳, 未自选过) -> 一次性落
+            // 纯色 + 节气 (两键同迁, 单旗标; 任一自选过则不动)
+            v = 17;
+            piE("dg_solid_theme", 17);
+            piE("dg_theme_mode", 1);
+            sp().edit().putBoolean("dg_wheel_term_default", true).apply();
+        }
         // v65: 九州 (8..16) 选项已移除 —— 旧档遗留值一律按 节气 (17) 显示,
         // 不再回落到州地形 (真机 "切纯色默认显示已移除的九州")
         return (v >= 8 && v <= 16) ? 17 : v;
@@ -826,7 +853,7 @@ public final class Prefs {
         sp().edit().putInt("dg_sheet_theme", 2).apply();
     }
 
-    // ---------- 字体 (0=系统 1=黑体 2=宋体 3=等宽; 4+i=第 i 款自设) ----------
+    // ---------- 字体 (0=系统 1=黑体 2=宋体 3=废弃; 4+i=第 i 款自设; v109 楷体预设按 1MB 规则取消, 旧档 3 回落系统) ----------
     public static int font() {
         return clamp(ri("dg_font", 0), 0, 3 + customFontCount());
     }
@@ -940,11 +967,12 @@ public final class Prefs {
         }
     }
 
-    // ---------- 图标形状 (18 式: 0圆盘 1月门 2圭锥 3卷轴 4星辰 5香菱
+    // ---------- 图标形状 (17 式: 0圆盘 1月门 2圭锥 3卷轴 4星辰 5香菱
     //   6珑方 7蜂巢 8四瓣 9千瓣 10云朵 11桃符 12浮梦 13纸鸢 14折扇 15灯笼
-    //   16瓦当 17拼图;
-    //   v64: 枕风 (旧 2) 移除 —— 旧档 2 -> 圆盘, >=3 整体 -1) ----------
-    public static final int SHAPE_COUNT = 18;
+    //   16拼图;
+    //   v64: 枕风 (旧 2) 移除 —— 旧档 2 -> 圆盘, >=3 整体 -1;
+    //   v98: 瓦当 (旧 16) 移除 —— 旧档 16 -> 圆盘, >=17 整体 -1) ----------
+    public static final int SHAPE_COUNT = 17;
 
     public static int iconStyle() {
         int v = riE("dg_icon_style", 1);
@@ -989,6 +1017,24 @@ public final class Prefs {
                 sp().edit().putInt(k, clamp(vv, 0, SHAPE_COUNT - 1)).apply();
             }
             setFlag("dg_shape_m64");
+        }
+        // v98: 移除 瓦当 (旧索引 16) —— 旧档 16 -> 圆盘 (0), >=17 整体 -1
+        // (一次性迁移; 分引擎槽 @p/@w 一并迁移; 值不动用户其它设定)
+        if (!rb("dg_shape_m98", false)) {
+            String[] ks = {"dg_icon_style", "dg_icon_style@p", "dg_icon_style@w"};
+            for (String k : ks) {
+                if (!sp().contains(k)) {
+                    continue;
+                }
+                int vv = ri(k, 0);
+                if (vv == 16) {
+                    vv = 0;
+                } else if (vv >= 17) {
+                    vv = vv - 1;
+                }
+                sp().edit().putInt(k, clamp(vv, 0, SHAPE_COUNT - 1)).apply();
+            }
+            setFlag("dg_shape_m98");
         }
         // 迁移可能改写当前槽 —— 回读迁移后的值 (首次调用即正确)
         v = riE("dg_icon_style", 1);
@@ -1114,6 +1160,11 @@ public final class Prefs {
         String num = null;
         if (t.startsWith("页")) {
             num = t.substring(2);
+        } else if (t.startsWith("ページ")) {
+            // v104: 旧日文默认名前缀 ページN 照旧识别 (v76 口径) ——
+            // 行列属「页」日文译文改 ペ 后, 当前语言译文前缀 (t("页")
+            // = "ペ") 不再命中旧存档 "ページN", 此处补旧前缀分支兜住
+            num = t.substring(4);
         } else {
             String pfx = LangKit.t("页");
             if (pfx != null && pfx.length() > 0 && t.startsWith(pfx)) {
@@ -1368,6 +1419,16 @@ public final class Prefs {
         sp().edit().putBoolean("dg_first_done", v).apply();
     }
 
+    /** v128: 说明属可视化视图 首启自动演示 已放完 (一次性标记; 本机
+     *  状态不进备份档 —— 新装/升级后首次启动弹一次 操作演示窗) */
+    public static boolean demoAutoDone() {
+        return rb("dg_demo_done", false);
+    }
+
+    public static void demoAutoDone(boolean v) {
+        sp().edit().putBoolean("dg_demo_done", v).apply();
+    }
+
     public static boolean soundOn() {
         return rb("dg_sound", true);
     }
@@ -1376,13 +1437,16 @@ public final class Prefs {
         sp().edit().putBoolean("dg_sound", v).apply();
     }
 
-    // ---------- 引擎模式 (0=面板 1=轮盘; 主页面板视图切换) ----------
+    // ---------- 引擎模式 (0=面板 1=轮盘) ----------
+    // v113: 轮盘引擎按反馈整体移除 (设定面板引擎属一并删除) ——
+    // 引擎模式恒为 0 (面板); 存档值保留但不再生效 (旧备份导入
+    // engineMode=1 也不回落轮盘), 设定面板不再提供切换入口。
     public static int engineMode() {
-        return clamp(ri("dg_engine_mode", 0), 0, 1);
+        return 0;
     }
 
     public static void engineMode(int v) {
-        sp().edit().putInt("dg_engine_mode", clamp(v, 0, 1)).apply();
+        sp().edit().putInt("dg_engine_mode", 0).apply();
     }
 
     /** 悬浮胶囊点开后再进面板 = 直接展开应用栏 (一次性标记) */
@@ -1411,6 +1475,8 @@ public final class Prefs {
         boolean first = true;
         for (java.util.Map.Entry<String, ?> e : all.entrySet()) {
             if (e.getKey().startsWith("dg_stamp_") || e.getKey().equals("dg_first_done")
+                    // v128: 演示窗一次性标记 同 首启标记 —— 只存本机
+                    || e.getKey().equals("dg_demo_done")
                     // v64: AI 服务已移除 —— 旧档 AI 键 (地址/密钥/模型)
                     // 不再进备份档 (只存本机, 不外泄)
                     || e.getKey().startsWith("dg_ai_")) {
@@ -1474,7 +1540,7 @@ public final class Prefs {
             while (it.hasNext()) {
                 String k = it.next();
                 if (k.startsWith("dg_stamp_") || k.equals("dg_first_done")
-                        || k.startsWith("__")) {
+                        || k.equals("dg_demo_done") || k.startsWith("__")) {
                     continue;
                 }
                 if (k.startsWith("dg_page_name_")) {

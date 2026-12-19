@@ -55,6 +55,10 @@ import java.util.HashMap;
  * - 繁项: 引擎 / 字体 / 备份 (文件); v64: AI 接口属 按反馈整体移除;
  *   v41: 剪贴板导入导出移除;
  * - 芯片行横向滚动位置在重建后保持 (选取点缀不再回弹到最左)。
+ * - v134: ①本面板 (与 添加窗口) 果冻边角入场 (Widgets.jellyIn); ②明度属
+ *   撤 横屏两滑杆并排特例, 横竖屏恒纵向堆叠; ③说明属 点击/长按/划动 栏名
+ *   改 GestureGlyph 图标 (准星/准星+外圈/左右箭头), 划动可视化第 2 页改
+ *   场景 4 列表滚动 双∧∨; ④字体属 各字体名按各自字体渲染 (自设除外)。
  */
 public final class SettingsSheet extends FrameLayout {
 
@@ -218,6 +222,29 @@ public final class SettingsSheet extends FrameLayout {
         // v46: 页签栏常驻, 不滑出不滑入
     }
 
+    /**
+     * v106: 选图/弹窗回归焦点后全量重算内容区 —— 过渡期量算的陈旧帧
+     * (曾表现为 主题属 渐变色预览变白) 在此统一自愈; 与 PreviewChip
+     * 自身 0 尺寸自愈 + previewCell 附着自愈 三层兜底。
+     */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && isOpen()) {
+            post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        content.requestLayout();
+                        content.invalidate();
+                    } catch (Throwable tFocus) {
+                        // 不崩
+                    }
+                }
+            });
+        }
+    }
+
     /** 立即复位页签 (切页签重建 / 面板收起 / 分离时) */
     private void resetImmersive() {
         imHandler.removeCallbacks(imSettle);
@@ -276,6 +303,14 @@ public final class SettingsSheet extends FrameLayout {
         setVisibility(VISIBLE);
         setAlpha(0f);
         animate().alpha(1f).setDuration(140).start();
+        // v134: 果冻边角入场 (反馈 "面板分页栏划动打开的两弹窗增加果冻
+        // 边角入场动画") —— 设定面板贴顶, pivot 顶缘; 布局就位后启动
+        post(new Runnable() {
+            @Override
+            public void run() {
+                Widgets.jellyIn(SettingsSheet.this, mist(cardBg, 26), true, 640);
+            }
+        });
     }
 
     public void close() {
@@ -392,8 +427,9 @@ public final class SettingsSheet extends FrameLayout {
         resetImmersive();
         imSuppress = true;
         resolveTheme();
-        // v87: 蒙版 = 属卡线框区域 (图示红框内), 面板底不再着色
-        setBackground(Widgets.roundBg(cardBg, 0));
+        // v98: 各属蒙版回归 v85 —— 面板底壁纸色着色 26% (v85 附图实测), v86 的
+        // 饱和度增强撤除 (mist 内), 深艳蒙版回 v85 浅蒙版
+        setBackground(Widgets.roundBg(mist(cardBg, 26), 0));
         tabBar.select(tab, false);
         // v55: 滚动锚定 —— 重建前记下视口顶端所在子块与其偏移, 重建后把同一
         // 子块放回原位 (主题属切换令上方区块高度变化时, 内容区不再整体上跳);
@@ -490,8 +526,10 @@ public final class SettingsSheet extends FrameLayout {
         boolean wheel = Prefs.engineMode() == 1;
         // v77: 横屏 = 设定面板紧凑排 (比例属滑杆一排 / 方位属两栏一排;
         // 与横屏侧栏应用列 2x3 宽排同口径)
-        boolean land = ctx.getResources().getConfiguration().orientation
-                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        // v103: 按反馈 "横屏模式下不要多栏放一起" —— 撤销 v77 横屏紧凑排,
+        // 横屏与竖屏同式竖排 (比例滑杆逐行 / 方位 主页·名称 各占一行),
+        // 不再把多栏挤在一排
+        boolean land = false;
         // 比例: 面板引擎 = 图/名/分 三滑杆; 轮盘引擎 (v27) = 图标滑杆 +
         // 内圈/外圈/分页 三杆 —— v26 独立「轮盘属」整段并入比例属
         // v77: 滑杆行先建成局部变量再入格 (横屏 2x2 直接建入目标容器,
@@ -763,10 +801,27 @@ public final class SettingsSheet extends FrameLayout {
         box.setPadding(dp(8), dp(8), dp(8), dp(8));
         box.setBackground(Widgets.roundBg(dark == 1 ? 0xFF2A2F36 : 0xFFF4F6F9, dp(18)));
         box.setElevation(dp(8));
+        // v126: 页数格 = 已重命名的页名 (数字 1..9 撤, 反馈 "行列属'页'点开
+        // 选择数字窗口1—9应该改为已经重命名的名称"); 页名长度不定, 整行
+        // 放不下时横向滚动 (弹窗宽封顶 屏宽-12dp), 行/列 仍为数字直排
+        LinearLayout cells = box;
+        HorizontalScrollView hsv = null;
+        if (kind == 2) {
+            cells = new LinearLayout(ctx);
+            cells.setOrientation(LinearLayout.HORIZONTAL);
+            cells.setGravity(Gravity.CENTER);
+        }
+        final LinearLayout cellsF = cells;
         for (int v = 1; v <= maxV; v++) {
             final int vv = v;
             boolean on = v == curV;
-            TextView t = Widgets.text(ctx, String.valueOf(v), 16,
+            String cellText = String.valueOf(v);
+            if (kind == 2) {
+                // v126: 已有页 = 其页名 (自拟或默认 页N/ペN/one..nine);
+                // 未开启页 = 默认页名 (新建后即此名, 旧档留名的照旧)
+                cellText = Prefs.pageName(v - 1);
+            }
+            TextView t = Widgets.text(ctx, cellText, kind == 2 ? 15 : 16,
                     on ? Widgets.REF_BLUE : fg, on);
             t.setGravity(Gravity.CENTER);
             t.setPadding(dp(8), vert ? dp(7) : dp(9), dp(8), vert ? dp(7) : dp(9));
@@ -783,7 +838,47 @@ public final class SettingsSheet extends FrameLayout {
                 lp.leftMargin = dp(3);
                 lp.rightMargin = dp(3);
             }
-            box.addView(t, lp);
+            if (kind == 2) {
+                // v115: 页数数字加 "笔" 符号 —— 点笔 = 修改该页分页名称
+                // (反馈 "行列属'页'数点击弹出的1—9窗口，数字上添加笔符号
+                // (可以改变分页名称)")
+                // v117: "笔"单独一栏 (反馈 "上层笔应该单独一栏") —— 数字
+                // 一行, 笔另起一行居中放数字下方, 不再叠在数字右上角;
+                // 未开启的页补等高占位, 整排所有数字高度一致
+                // v119: 笔栏移到数字上层 (反馈 "笔应该在上层，不应该在
+                // 下层") —— cell 内 上=笔、下=数字; 未开启的页占位随之
+                // 移到上方, 整排高度仍一致
+                final int pageIdx = v - 1;
+                boolean has = v <= Prefs.pageCount();
+                LinearLayout cell = new LinearLayout(ctx);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                if (has) {
+                    FrameLayout penWrap = new FrameLayout(ctx);
+                    Widgets.PenView pen = new Widgets.PenView(ctx);
+                    pen.setInk(on ? Widgets.REF_BLUE : sub);
+                    penWrap.addView(pen, new FrameLayout.LayoutParams(
+                            dp(13), dp(13), Gravity.CENTER));
+                    penWrap.setOnClickListener(new OnClickListener() {
+                        @Override
+                        public void onClick(View v2) {
+                            dismissMatrixPicker();
+                            showPageRename(pageIdx);
+                        }
+                    });
+                    cell.addView(penWrap, new LinearLayout.LayoutParams(
+                            dp(22), dp(17)));
+                } else {
+                    cell.addView(new View(ctx), new LinearLayout.LayoutParams(
+                            1, dp(17)));
+                }
+                cell.addView(t, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                cells.addView(cell, lp);
+            } else {
+                cells.addView(t, lp);
+            }
             t.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -792,6 +887,26 @@ public final class SettingsSheet extends FrameLayout {
                 }
             });
         }
+        if (kind == 2) {
+            // v126: 页名行滚动容器 —— 9 格页名在窄屏 (竖屏) 放不下时横向
+            // 滚动; 宽度按内容量取, 封顶 屏宽-12dp (定位仍按整窗居中芯片)
+            hsv = new HorizontalScrollView(ctx);
+            hsv.setHorizontalScrollBarEnabled(false);
+            hsv.addView(cells, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            cells.measure(View.MeasureSpec.makeMeasureSpec(0,
+                            View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0,
+                            View.MeasureSpec.UNSPECIFIED));
+            int needW = cells.getMeasuredWidth() + dp(16);
+            // 封顶再扣弹窗自身左右内边距 16dp —— 整窗 (含内边距) 不超屏宽-12dp
+            int maxW = getResources().getDisplayMetrics().widthPixels - dp(28);
+            box.addView(hsv, new LinearLayout.LayoutParams(
+                    Math.min(needW, maxW),
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        final HorizontalScrollView hsvF = hsv;
         final LinearLayout pickerBox = box;
         final FrameLayout overlay = new FrameLayout(ctx);
         overlay.setBackgroundColor(0x40000000);
@@ -839,6 +954,16 @@ public final class SettingsSheet extends FrameLayout {
                             Math.min(ol[1] + overlay.getHeight() - ph - dp(6), y));
                     pickerBox.setX(x);
                     pickerBox.setY(y);
+                    // v126: 页名行初始滚到 当前页数对应格 (横屏 9 格全显,
+                    // 竖屏放不下时当前格仍居中可见)
+                    if (hsvF != null && hsvF.getWidth() > 0) {
+                        View sv = cellsF.getChildAt(curV - 1);
+                        if (sv != null) {
+                            int tx = sv.getLeft() + sv.getWidth() / 2
+                                    - hsvF.getWidth() / 2;
+                            hsvF.scrollTo(Math.max(0, tx), 0);
+                        }
+                    }
                 } catch (Throwable t) {
                     // 居中兑底
                 }
@@ -893,13 +1018,12 @@ public final class SettingsSheet extends FrameLayout {
 
     /** v85: 蒙版混色 —— 底色向壁纸色 (wallTint) 混入 ratio%:
      *  设定面板各属蒙版统一用壁纸色 (亮暗面板同式, 混后恒不透明)。
-     *  v86: 壁纸色先提饱和 (浅色壁纸直接混出来接近白, 按反馈加强
-     *  着色: 饱和度 x1.6 + 0.15), 混色比提高 (面板 30% / 属卡 18%) */
+     *  v98: 撤除 v86 的饱和度增强 (x1.6 + 0.15) —— 增强使整体蒙版
+     *  变深变艳, v85 的浅蒙版观感消失 (反馈 "各属线框内的蒙版取消,
+     *  应与 v85 版本设定面板保持一致"); 回归 v85 原始混色: 原色
+     *  直混, 面板底 26% / 属卡 13% (v85 附图实测比值)。 */
     private int mist(int base, int ratio) {
-        float[] hsv = new float[3];
-        android.graphics.Color.colorToHSV(wallTint, hsv);
-        hsv[1] = Math.min(1f, hsv[1] * 1.6f + 0.15f);
-        int tint = android.graphics.Color.HSVToColor(hsv);
+        int tint = wallTint;
         int br = (base >> 16) & 0xFF;
         int bg2 = (base >> 8) & 0xFF;
         int bb = base & 0xFF;
@@ -948,8 +1072,10 @@ public final class SettingsSheet extends FrameLayout {
         lp.leftMargin = dp(10);
         lp.rightMargin = dp(10);
         lp.topMargin = dp(8);
-        // v87: 属卡 (线框区域) 蒙版统一壁纸色, 加强着色
-        sec.setBackground(Widgets.roundBg(mist(cardBg, 22), dp(12)));
+        // v98: 属卡蒙版回归 v85 口径 —— 撤 v86 饱和增强 (mist 内已改),
+        // 属卡回 13% (v85 附图实测), 面板底 26%; 混后卡比底
+        // 浅一档, 属名+各栏处蒙版可见 (与 v85 设定面板同观感)
+        sec.setBackground(Widgets.roundBg(mist(cardBg, 13), dp(12)));
         return sec;
     }
 
@@ -1056,51 +1182,33 @@ public final class SettingsSheet extends FrameLayout {
         }
         content.addView(section(LangKit.t("样式"), styleBody), secLp());
 
-        // 明度: 面板 (面板不透明度, v34 由 主页 改名) / 分页 (签透明度);
+        // 明度: 主页 (面板不透明度; v129 按反馈 "明度属面板栏改为主页栏"
+        // 由 面板 改回 主页 —— 与 布局属 主页方位 同名) / 分页 (签透明度);
         // v25 轮盘引擎只保留面板 (v34: 轮盘下同样生效)
         // v42: 曾加 轮盘 栏 —— v43 按反馈移除 (与 面板 效果重复, 轮盘
         // 不透明度随 面板 滑杆一体调节)
-        // v77 二轮: 横屏两滑杆并排一排 (面板 | 分页), 竖排照旧
-        boolean landLum = ctx.getResources().getConfiguration().orientation
-                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        // v134: 撤 v77 二轮的 横屏两滑杆并排一排 特例 (反馈 "横屏下设定
+        // 面板明度属不应该两栏处于一条水平") —— 横竖屏恒 主页/分页
+        // 纵向堆叠, 两杆各自通栏, 读序一致
         LinearLayout lumBody = new LinearLayout(ctx);
         lumBody.setOrientation(LinearLayout.VERTICAL);
-        View lumHome = sliderRow(LangKit.t("面板"), Prefs.lumHome(), 0, 100,
+        lumBody.addView(sliderRow(LangKit.t("主页"), Prefs.lumHome(), 0, 100,
                 new Widgets.DualTrackSlider.OnProgress() {
                     @Override
                     public void onProgress(float v, boolean u) {
                         Prefs.lumHome(pct(v));
                         host.onPanelModelChanged();
                     }
-                });
-        if (!wheel && landLum) {
-            LinearLayout lumRow = new LinearLayout(ctx);
-            lumRow.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lumRow.addView(lumHome, new LinearLayout.LayoutParams(llp));
-            View lumPage = sliderRow(LangKit.t("分页"), Prefs.lumPage(), 0, 100,
-                    new Widgets.DualTrackSlider.OnProgress() {
+                }), rowLp());
+        if (!wheel) {
+            lumBody.addView(sliderRow(LangKit.t("分页"), Prefs.lumPage(),
+                    0, 100, new Widgets.DualTrackSlider.OnProgress() {
                         @Override
                         public void onProgress(float v, boolean u) {
                             Prefs.lumPage(pct(v));
                             host.onPanelModelChanged();
                         }
-                    });
-            lumRow.addView(lumPage, new LinearLayout.LayoutParams(llp));
-            lumBody.addView(lumRow, rowLp());
-        } else {
-            lumBody.addView(lumHome, rowLp());
-            if (!wheel) {
-                lumBody.addView(sliderRow(LangKit.t("分页"), Prefs.lumPage(),
-                        0, 100, new Widgets.DualTrackSlider.OnProgress() {
-                            @Override
-                            public void onProgress(float v, boolean u) {
-                                Prefs.lumPage(pct(v));
-                                host.onPanelModelChanged();
-                            }
-                        }), rowLp());
-            }
+                    }), rowLp());
         }
         // 主题: v85 重构 —— 面板引擎 = 色域(渐变色/自设) + 分野;
         // 轮盘引擎 = 底色(节气/自设) + 节气滑块; 分页/刻度作用域栏移除
@@ -1645,6 +1753,9 @@ public final class SettingsSheet extends FrameLayout {
         // v85: 分页/刻度作用域栏 按反馈移除 —— 主题不再逐页/逐刻覆写
         int dispMode = scope >= 0 ? Prefs.effThemeMode(scope) : Prefs.themeMode();
         if (!wheel) {
+            // v115: 分页栏 —— 各页胶囊 (页色底 + 页名), 点击胶囊改该页页色
+            // (反馈 "主题属增加分页栏，点击各分页胶囊颜色可以改变页色")
+            viewBody.addView(themePageBarRow(), rowLp());
             // 面板引擎 色域: 渐变色 / 自设 (自定义壁纸作为底图)
             LinearLayout domainRow = optionRow(LangKit.t("色域"));
             domainRow.addView(previewCell(0, LangKit.t("渐变色"), dispMode == 0,
@@ -1656,12 +1767,15 @@ public final class SettingsSheet extends FrameLayout {
                             applyThemeMode(0);
                         }
                     }), cellLp());
-            domainRow.addView(previewCell(1, LangKit.t("自设"), dispMode == 1,
+            domainRow.addView(previewCell(4, LangKit.t("自设"), dispMode == 1,
                     new Runnable() {
                         @Override
                         public void run() {
                             // v87: 渐变→自设 不先改底图 —— 只发起选图,
                             // 选图成功才切换并落图 (取消则一切照旧)
+                            // v107: 未选图 预览 = 白色中性块 (原 页色实心,
+                            // 切分页跟着变色 = 反馈); 已选图 = 真图缩略
+                            // (与轮盘 底图·自设 同语, 预览跟图变色)
                             host.requestPickImageFor(scopePage());
                         }
                     }), cellLp());
@@ -1681,9 +1795,11 @@ public final class SettingsSheet extends FrameLayout {
                         }), rowLp());
             }
         } else {
-            // 轮盘引擎 底色: 节气 / 自设 (v85: 色域栏移除, 不再有渐变档)
+            // 轮盘引擎 底图: 节气 / 自设 (v85: 色域栏移除, 不再有渐变档;
+            // v105: 栏名 底色 -> 底图 —— 按反馈 "轮盘引擎底色栏改为底图栏",
+            // 本栏 = 轮盘底图档 (节气/自设), 与 CityKit 主题属·底图栏 同名)
             int st = scopeSolidTheme();
-            LinearLayout mapRow = optionRow(LangKit.t("底色"));
+            LinearLayout mapRow = optionRow(LangKit.t("底图"));
             mapRow.addView(termCell(), cellLp());
             mapRow.addView(solidCell(7, LangKit.t("自设"), st == 7, true),
                     cellLp());
@@ -1694,6 +1810,62 @@ public final class SettingsSheet extends FrameLayout {
             }
         }
         content.addView(section(LangKit.t("主题"), viewBody), secLp());
+    }
+
+    /**
+     * v115: 主题属 分页栏 —— 各页胶囊横排 (胶囊底色 = 该页页色), 点击
+     * 胶囊直接弹出该页 页色 拾取窗 (反馈 "主题属增加分页栏，点击各分页
+     * 胶囊颜色可以改变页色")。页色落地后重建本属, 胶囊即时变色。
+     * v116: 曾去行标签仅留胶囊条 (误解)。
+     * v117: 按反馈 "我说的是分页栏各分页名称隐藏，不是分页栏名称" ——
+     * 行标签 "分页栏" 恢复 (与 色域/分野 等行同式), 胶囊改 纯页色色块
+     * (各分页名称隐藏, 不再显示页名文字), 页序 = 胶囊从左到右。
+     * v126: 按反馈 "主题属分页栏应该改名为'分页'" —— 行标签 分页栏 ->
+     * 分页 (与 布局属 分页滑杆 同词; 胶囊/点击改页色口径不变)。
+     */
+    private View themePageBarRow() {
+        // v117: 恢复 "分页栏" 行标签 (v116 曾误删); 胶囊 = 纯色块
+        // v120: 按反馈 "不应该显示长条胶囊。应该显示圆胶囊，并且排版
+        // 紧凑些" —— 胶囊改 圆形色点 (OVAL, 直径 20dp, 撤 34x20dp
+        // 长条胶囊), 间距 6dp -> 4dp, 行内更紧凑; 细描边随面板墨色
+        // 与 点击胶囊改页色 保持 v117 口径
+        // v121: 按反馈 "主题属分页栏胶囊居中显示" —— 滚动容器
+        // setFillViewport + chips 满宽 + CENTER_HORIZONTAL: 圆点总数不足
+        // 行宽时居中排 (超出仍可横向滚动, 与其余芯片行同语)
+        LinearLayout row = optionRow(LangKit.t("分页"));
+        HorizontalScrollView hs = scrollWrap("themepgbar");
+        hs.setPadding(dp(2), dp(2), dp(2), dp(2));
+        hs.setFillViewport(true);
+        LinearLayout chips = new LinearLayout(ctx);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+        int n = Math.max(1, Prefs.pageCount());
+        for (int i = 0; i < n; i++) {
+            final int page = i;
+            // v120: 圆胶囊 = 纯页色圆点 (无页名文字); 淡色页在亮暗
+            // 面板上都可辨 (细描边随面板墨色)
+            View cap = new View(ctx);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(Prefs.pageColor(ctx, page));
+            g.setStroke(dp(1), (fg & 0x00FFFFFF) | 0x3C000000);
+            cap.setBackground(g);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    dp(20), dp(20));
+            lp.rightMargin = dp(4);
+            cap.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showPageColor(page);
+                }
+            });
+            chips.addView(cap, lp);
+        }
+        hs.addView(chips, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(hs, cellLp());
+        return row;
     }
 
     /** v57: 作用域内节气序 (页/刻覆写优先, 否则 全局基准 + 页序) */
@@ -2249,7 +2421,9 @@ public final class SettingsSheet extends FrameLayout {
         });
     }
 
-    /** 预览芯片选项 (色域 / 底色): 粗蓝环 + 抹痕 选中, 芯片 64x40dp + 标签 */
+    /** 预览芯片选项 (色域 / 底色): 粗蓝环 + 抹痕 选中, 芯片 64x40dp + 标签。
+     *  v107: 自设 (kind 4) 已导入图片 = 图片缩略 (ImageThumbView, 与轮盘
+     *  底图·自设 同语, 选图后预览跟着变); 未导入 = 白色中性块。 */
     private LinearLayout previewCell(int kind, String name, boolean sel,
                                      final Runnable onPick) {
         LinearLayout cell = new LinearLayout(ctx);
@@ -2260,9 +2434,35 @@ public final class SettingsSheet extends FrameLayout {
             cell.setBackground(new Widgets.SmearMask(cardBg, dark == 1, dp(20),
                     true, dp(3f)));
         }
-        Widgets.PreviewChip chip = new Widgets.PreviewChip(ctx, kind, pageColor,
-                rightColor, dark);
+        View chip;
+        if (kind == 4) {
+            // v107: 自设 已导入图片 = 真图缩略 (轮盘底图·自设同款);
+            // 未导入 = PreviewChip kind 4 白色中性块 (不随页色变)
+            String img = scopeSolidImage();
+            if (img != null && img.length() > 0) {
+                chip = new ImageThumbView(ctx, img);
+            } else {
+                chip = new Widgets.PreviewChip(ctx, 4, pageColor, rightColor,
+                        dark);
+            }
+        } else {
+            chip = new Widgets.PreviewChip(ctx, kind, pageColor, rightColor,
+                    dark);
+        }
         cell.addView(chip, new LinearLayout.LayoutParams(dp(64), dp(40)));
+        // v106: 选图/弹窗过渡期芯片可能以 未完成量算 的陈旧态入画 (预览
+        // 变白) —— 附着后补一次量算+重绘自愈
+        chip.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    chip.requestLayout();
+                    chip.invalidate();
+                } catch (Throwable tHeal) {
+                    // 不崩
+                }
+            }
+        });
         TextView tv = Widgets.text(ctx, name, 11.5f, sel ? Widgets.REF_BLUE : sub, sel);
         tv.setPadding(dp(2), dp(4), dp(2), 0);
         cell.addView(tv, new LinearLayout.LayoutParams(
@@ -2685,160 +2885,14 @@ public final class SettingsSheet extends FrameLayout {
     // ---------- 繁项页: 备份 (上层) / 字体 (下层) ----------
 
     private void buildMiscPage() {
-        // 引擎 (最上层): 面板 / 轮盘 两张可选卡片 (图示复刻)
-        LinearLayout engBody = new LinearLayout(ctx);
-        engBody.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout cardRow = new LinearLayout(ctx);
-        cardRow.setOrientation(LinearLayout.HORIZONTAL);
-        final EngineViews.ModeCard panelCard = new EngineViews.ModeCard(ctx, 0);
-        panelCard.setSelected(Prefs.engineMode() == 0);
-        LinearLayout.LayoutParams pclp = new LinearLayout.LayoutParams(0, dp(104), 1f);
-        pclp.rightMargin = dp(6);
-        cardRow.addView(panelCard, pclp);
-        final EngineViews.ModeCard wheelCard = new EngineViews.ModeCard(ctx, 1);
-        wheelCard.setSelected(Prefs.engineMode() == 1);
-        LinearLayout.LayoutParams wclp = new LinearLayout.LayoutParams(0, dp(104), 1f);
-        wclp.leftMargin = dp(6);
-        cardRow.addView(wheelCard, wclp);
-        panelCard.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.engineMode(0);
-                host.onPanelStructureChanged();
-                rebuild();
-            }
-        });
-        wheelCard.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                Prefs.engineMode(1);
-                host.onPanelStructureChanged();
-                rebuild();
-            }
-        });
-        engBody.addView(cardRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(104)));
-        TextView engHint = Widgets.text(ctx,
-                Prefs.engineMode() == 1 ? LangKit.t("轮盘视图 (主页面板已切换)") : LangKit.t("面板视图"),
-                11, sub, false);
-        engHint.setPadding(dp(2), dp(4), dp(2), dp(4));
-        engBody.addView(engHint, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        if (Prefs.engineMode() == 0) {
-            EngineViews.PanelPreview pv = new EngineViews.PanelPreview(ctx);
-            pv.setData(Prefs.curTab(), previewRows(), previewCols(),
-                    Prefs.pageColor(ctx, Prefs.curTab()));
-            // v77: 预览墨色随面板亮暗 (空槽描边/笔不再白底白笔)
-            pv.setInk(fg);
-            // v27: 引擎预览标签 (主屏变化时 refreshEnginePreview 定位刷新)
-            pv.setTag("enginePreview");
-            // v76: 页签胶囊点按 = 改名/页色 (编辑入口自主题属迁入;
-            // 任意页签可编, 弹窗与主面板 “笔” 同源 openPageEditDialogs)
-            pv.setChipListener(new EngineViews.PanelPreview.ChipListener() {
-                @Override
-                public void onChipTap(int page) {
-                    try {
-                        ((PanelActivity) ctx).openPageEditDialogs(page);
-                    } catch (Throwable t) {
-                        // 不崩
-                    }
-                }
-            });
-            // v77: 页签行尾 “笔” (与轮盘预览 “笔” 同源, 目标 = 当前页)
-            pv.setPenListener(new EngineViews.PanelPreview.PenListener() {
-                @Override
-                public void onPenTap() {
-                    try {
-                        ((PanelActivity) ctx).openPageEditDialogs(
-                                Prefs.curTab());
-                    } catch (Throwable t) {
-                        // 不崩
-                    }
-                }
-            });
-            engBody.addView(pv, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(140)));
-            // v76: 入口提示 (点页签胶囊弹 改名/页色)
-            TextView chipHint = Widgets.text(ctx,
-                    LangKit.t("点页签胶囊或笔可改名 / 页色"), 10.5f, fg, false);
-            chipHint.setPadding(dp(2), dp(2), dp(2), dp(4));
-            chipHint.setSingleLine(true);
-            chipHint.setMaxLines(1);
-            chipHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            engBody.addView(chipHint, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(30)));
-        } else {
-            final EngineViews.Wheel wheel = new EngineViews.Wheel(ctx);
-            wheel.setThemeColors(pageColor, rightColor);
-            wheel.setListener(new EngineViews.Wheel.Listener() {
-                @Override
-                public void onPageChanged(int page) {
-                    host.onPanelStructureChanged();
-                }
+        // v114: 按反馈 说明文档放在 繁项面板首层 —— 说明属移到本页首位,
+        // 打开繁项页即见 (字体/备份/翻译 随后)
+        buildHelpSection();
 
-                @Override
-                public void onAddRequested() {
-                    host.requestAddShortcut();
-                }
-
-                @Override
-                public void onStretchSaved() {
-                    // v62: 挼一下落盘即同步主屏轮盘 (不等切页/关面板)
-                    host.onPanelModelChanged();
-                }
-            });
-            engBody.addView(wheel, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
-            // v27: 引擎预览标签
-            wheel.setTag("enginePreview");
-            // v76: 揉捏提示 + “笔” 同行 (轮盘预览无页签胶囊, 刻名/页色
-            // 编辑入口随主题属迁移一并改挂引擎属; 目标 = 当前刻)
-            // v77 二轮: 排版退回 v75 —— 说明行恢复自然行高 (不再定高
-            // 一枚), 紧贴预览下方, 不再出现多余空白
-            LinearLayout kneadRow = new LinearLayout(ctx);
-            kneadRow.setOrientation(LinearLayout.HORIZONTAL);
-            kneadRow.setGravity(Gravity.CENTER_VERTICAL);
-            TextView knead = Widgets.text(ctx,
-                    LangKit.t("挼一下: 拖拽方块可拉伸各块间距, 连线随之变形"),
-                    10.5f, sub, false);
-            knead.setPadding(dp(2), dp(2), dp(2), dp(4));
-            knead.setSingleLine(true);
-            knead.setMaxLines(1);
-            knead.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            kneadRow.addView(knead, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            // v77 三轮: “笔” 复刻 v75 主题属分页栏 scopePen 排布 —— 固定
-            // 28dp 盒内居中 (旧版 WRAP_CONTENT 宽把 PenView 压成 ~8dp,
-            // 铅笔纤细得只剩一条线)
-            Widgets.PenView kp = new Widgets.PenView(ctx);
-            kp.setInk(fg);
-            kp.setPadding(dp(4), dp(4), dp(4), dp(4));
-            kp.setOnClickListener(new OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    try {
-                        ((PanelActivity) ctx).openPageEditDialogs(
-                                Prefs.curTab());
-                    } catch (Throwable t) {
-                        // 不崩
-                    }
-                }
-            });
-            FrameLayout kbox = new FrameLayout(ctx);
-            kbox.setPadding(dp(4), 0, 0, 0);
-            kbox.addView(kp, new FrameLayout.LayoutParams(dp(28), dp(28),
-                    Gravity.CENTER));
-            kneadRow.addView(kbox, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
-            engBody.addView(kneadRow, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-        content.addView(section(LangKit.t("引擎"), engBody), secLp());
-
-        // 字体 (中层)
+        // v113: 引擎属 按反馈整体删除 —— 轮盘引擎移除, 引擎模式恒为
+        // 面板 (Prefs.engineMode() 恒 0), 设定面板不再有 引擎属
+        // (引擎卡片/引擎预览图/改名页色入口一并撤; 页名/页色编辑仍在
+        // 主面板 分页栏 "笔")。
         buildFontSection();
 
         // v64: AI 接口属 按反馈整体移除 (不再有 AI 服务)
@@ -3105,8 +3159,745 @@ public final class SettingsSheet extends FrameLayout {
     }
 
     /**
+     * v112: 说明属 —— 手势与操作说明文档。四行速览 (点击/长按/拖拽/
+     * 划动) 常显, 点按任一行展开完整说明窗口。文案全部走 LangKit
+     * (漢文/日文/英文)。
+     * v113: 移除 "可编辑模式" 一节与 轮盘相关条目 (轮盘引擎已整体移除)。
+     * v114: 按反馈 说明文档放在 繁项面板首层 (本属移至繁项页首位);
+     * 取消分屏模式 —— 长按速览行改 "小窗打开", 完整说明 长按节
+     * 删 分屏条目。
+     * v127: 按反馈 "繁项属把完整说明栏移除" —— 完整说明入口按钮
+     * 撤除 (openHelpDialog 链路保留, 速览三行 图文演示不变)。
+     */
+    private void buildHelpSection() {
+        LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        TextView hint = Widgets.text(ctx,
+                LangKit.t("点按任一行查看详细说明"), 10.5f, sub, false);
+        hint.setPadding(dp(6), dp(2), dp(6), dp(4));
+        body.addView(hint, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final String[][] rows = new String[][]{
+                {LangKit.t("点击"), LangKit.t("打开应用；编辑态下弹出选项")},
+                {LangKit.t("长按"), LangKit.t("小窗打开；编辑态拖动")},
+                {LangKit.t("划动"), LangKit.t("分页栏划动开两窗口；列表滚动")}
+        };
+        for (int i = 0; i < rows.length; i++) {
+            final int idx = i;
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(6), dp(7), dp(6), dp(7));
+            // v134: 栏名改图标 (反馈 "说明属点击栏、长按栏、划动栏名称改为
+            // 以图标形式显示") —— 点击 = 准星 (环+心点+四向刻线), 长按 =
+            // 准星外围加一圈 (双环), 划动 = 左右箭头 (与 划动可视化
+            // 首页沿栏双向箭头同语); 图标墨色 = 栏名原色, 保留点击入口
+            GestureGlyph glyph = new GestureGlyph(ctx, i, fg);
+            glyph.setContentDescription(rows[i][0]);
+            row.addView(glyph, new LinearLayout.LayoutParams(dp(84), dp(28)));
+            TextView desc = Widgets.text(ctx, rows[i][1], 11, sub, false);
+            desc.setSingleLine(true);
+            desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(desc, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openHelpDemo(idx);
+                }
+            });
+            body.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        // v127: 完整说明入口按钮已按反馈撤除 (速览三行 图文演示保留;
+        // openHelpDialog 方法与符号保留, 供演示窗文字节复用/后续恢复)
+        content.addView(section(LangKit.t("说明"), body), secLp());
+    }
+
+    /**
+     * v112: 操作说明窗口 —— 手势文档, 逐节标题 + 条目; scrollTo >= 0
+     * 时定位到对应节首行。
+     * v114: 取消分屏 —— 长按节删 分屏条目, 小窗为长按唯一结果。
+     * v115: 按反馈文档改为三节 (点击/长按/划动) —— 拖拽说明并入长按节;
+     * 删划红线文本: 点击节 分页栏句、长按节 "（面板保持开启）" 与
+     * 小窗位置行、划动节 分页栏划动句。
+     */
+    private void openHelpDialog(int scrollTo) {
+        String[][] sections = new String[][]{
+                {LangKit.t("点击"),
+                        LangKit.t("平时：单击图标打开应用、网页或快捷方式（全屏）。")
+                                + "\n" + LangKit.t("编辑态：单击图标弹出选项窗口（改名、换图标、调整前景、添加描述、从列表移除等）。")},
+                {LangKit.t("长按"),
+                        LangKit.t("平时：长按图标，图标先左右轻晃，随后以小窗打开。")
+                                + "\n" + LangKit.t("编辑态：长按图标后拖动，可在页内排序；拖到分页栏的其它页签上可跨页移动。")
+                                + "\n" + LangKit.t("分页栏（编辑态）：长按页签拖动，可调整页序。")},
+                {LangKit.t("划动"),
+                        LangKit.t("应用列表：上下划动滚动查看本页全部应用。")}
+        };
+
+        LinearLayout doc = new LinearLayout(ctx);
+        doc.setOrientation(LinearLayout.VERTICAL);
+        doc.setPadding(dp(18), dp(14), dp(18), dp(10));
+        // 节序号: 漢文/日文用 汉字序数, 英文用 阿拉伯序号
+        String[] nums = LangKit.lang() == 2
+                ? new String[]{"1. ", "2. ", "3. "}
+                : new String[]{"一、", "二、", "三、"};
+        final View[] anchors = new View[sections.length];
+        for (int i = 0; i < sections.length; i++) {
+            TextView h = Widgets.text(ctx, nums[i] + sections[i][0],
+                    13.5f, fg, true);
+            h.setPadding(0, dp(10), 0, dp(4));
+            anchors[i] = h;
+            doc.addView(h, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView b = Widgets.text(ctx, sections[i][1], 11.5f, fg, false);
+            b.setLineSpacing(dp(2), 1.15f);
+            b.setPadding(dp(2), 0, dp(2), dp(2));
+            doc.addView(b, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        ScrollView sc = new ScrollView(ctx);
+        sc.addView(doc, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(ctx,
+                android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
+                .setTitle(LangKit.t("操作说明"))
+                .setView(sc)
+                .setPositiveButton(LangKit.t("关闭"), null)
+                .create();
+        dlg.show();
+        Palette.applyDialogSurface(dlg);
+        if (scrollTo >= 0 && scrollTo < anchors.length) {
+            final View a = anchors[scrollTo];
+            sc.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        int y = a.getTop();
+                        if (y > 0) {
+                            sc.scrollTo(0, Math.max(0, y - dp(8)));
+                        }
+                    } catch (Throwable t) {
+                        // 不崩
+                    }
+                }
+            });
+        }
+    }
+
+    /**
+     * v115: 说明属 可视化交互 —— 点速览行弹出 图文分页演示 (每手势两页):
+     * 页1 = 平时面板状态 (箭头 + 对话框框标注), 页2 = 可编辑模式面板状态
+     * (反馈 "说明属新增可视化交互，比方我点击'长按'栏，显示两页，第一页
+     * 面板状态出现箭头对话框标注，第二页显示可编辑模式面板状态")。
+     * 舞台 = 示意面板 (页色渐变 + 图标阵 + 分页栏), 标注 = 箭头 + 圆角框。
+     * v128: 主体抽为静态 showHelpDemo(Context, int, Runnable) —— 首启
+     * 自动演示 (反馈 "新用户首次启动apk时自动加载说明属可视化视图")
+     * 与 速览行 共用同一弹窗; 实例入口只做委托 (颜色按系统亮暗现取)。
+     */
+    private void openHelpDemo(final int gesture) {
+        showHelpDemo(ctx, gesture, null);
+    }
+
+    /** v128: 说明属可视化视图 静态入口 (原 openHelpDemo 主体)。
+     *  v129: gesture < 0 = 全部手势六页 (首启自动演示用, 反馈 "首次安装
+     *  打开弹出的说明应该显示全部页（不只显示点击页）"); gesture >= 0 =
+     *  该手势两页 (速览行入口不变)。
+     *  @param onDismiss 弹窗关闭回调 (首启链: 关闭后再跳悬浮权限;
+     *         null = 无后续) —— 点关闭/返回键均触发
+     */
+    static void showHelpDemo(Context c, int gesture, Runnable onDismiss) {
+        boolean isDark = Palette.isSystemDark(c);
+        final int fg = isDark ? 0xFFE6E9EE : 0xFF111111;
+        final String[] titles = {LangKit.t("点击"), LangKit.t("长按"),
+                LangKit.t("划动")};
+        // 场景: 0 平时面板 / 1 编辑态面板 / 2 小窗 / 3 分页栏划动 /
+        //       4 列表滚动 (划动第 2 页, v134 双∧∨)
+        final int[] scene1 = {0, 2, 3};
+        final int[] scene2 = {1, 1, 4};
+        final DemoNote[][] notes1 = {
+                {new DemoNote(LangKit.t("单击图标：打开应用"), 0.32f, 0.40f,
+                        0.66f, 0.10f)},
+                {new DemoNote(LangKit.t("长按图标：小窗打开"), 0.80f, 0.38f,
+                        0.62f, 0.66f)},
+                {new DemoNote(LangKit.t("沿分页栏划动：打开设定面板/添加快捷方式面板"),
+                        0.33f, 0.86f, 0.60f, 0.05f)}};
+        final DemoNote[][] notes2 = {
+                {new DemoNote(LangKit.t("编辑态：单击图标弹出选项"), 0.32f, 0.40f,
+                        0.66f, 0.10f)},
+                {new DemoNote(LangKit.t("编辑态：长按拖动排序、跨页移动"),
+                        0.44f, 0.26f, 0.66f, 0.06f)},
+                {new DemoNote(LangKit.t("应用列表：上下划动滚动"), 0.32f, 0.55f,
+                        0.66f, 0.10f)}};
+        // v134: 划动手势第 2 页场景改 4 = 列表滚动双∧∨ (反馈 "可视化划动
+        // 中的滚动是双'∧∨'") —— 原场景 0 (平时面板) 列表区无滚动指示
+
+        // v129: 页表 —— 单手势 2 页; 全部手势 (gesture<0) 6 页 (点击两页
+        // + 长按两页 + 划动两页)
+        final int total = gesture < 0 ? 6 : 2;
+        final int[] pgGesture = new int[total];
+        final boolean[] pgSecond = new boolean[total];
+        final String[] caps = new String[total];
+        for (int i = 0; i < total; i++) {
+            int g = gesture < 0 ? (i / 2) : gesture;
+            boolean second = (i % 2 == 1);
+            pgGesture[i] = g;
+            pgSecond[i] = second;
+            caps[i] = joinNoteText(second ? notes2[g] : notes1[g]);
+        }
+
+        final int[] page = {0};
+        LinearLayout root = new LinearLayout(c);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dpS(c, 12), dpS(c, 8), dpS(c, 12), dpS(c, 2));
+        final FrameLayout stage = new FrameLayout(c);
+        // v117: 舞台略收 (0.32 -> 0.30 屏高) —— 弹窗总高更稳, 说明文字
+        // 与翻页行不再被挤出视口 (配合 ScrollView 全文可达)
+        int stageH = Math.min(dpS(c, 240),
+                Math.round(c.getResources().getDisplayMetrics().heightPixels
+                        * 0.30f));
+        stage.addView(new HelpDemoView(c, scene1[pgGesture[0]],
+                        notes1[pgGesture[0]]),
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, stageH));
+        root.addView(stage, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, stageH));
+        // v117: 说明行 = 当前页全部标注文本连接 —— 多标注页不再只显示
+        // 首条 (反馈 "窗口文本没显示全")
+        final TextView cap = Widgets.text(c, caps[0], 11.5f, fg, false);
+        cap.setPadding(dpS(c, 2), dpS(c, 8), dpS(c, 2), dpS(c, 2));
+        root.addView(cap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout pager = new LinearLayout(c);
+        pager.setOrientation(LinearLayout.HORIZONTAL);
+        pager.setGravity(Gravity.CENTER_VERTICAL);
+        // v117: 翻页指示再清晰化 (反馈 "〈〉看不清晰") —— 箭头 20sp
+        // 加粗 + 描边圆钮 (墨色边线 + 墨色底纹), 箭头墨色 = 强调蓝,
+        // 页码 14sp 加粗; 禁用态 0.3 透明 (v116 的淡灰胶囊钮退役)
+        final TextView prev = Widgets.text(c, "‹", 20,
+                Widgets.REF_BLUE, true);
+        prev.setGravity(Gravity.CENTER);
+        prev.setPadding(0, 0, 0, dpS(c, 3));
+        prev.setBackground(pagerArrowBgS(c, fg));
+        final TextView ind = Widgets.text(c, "1 / " + total, 14, fg, true);
+        ind.setPadding(dpS(c, 6), dpS(c, 2), dpS(c, 6), dpS(c, 2));
+        final TextView next = Widgets.text(c, "›", 20,
+                Widgets.REF_BLUE, true);
+        next.setGravity(Gravity.CENTER);
+        next.setPadding(0, 0, 0, dpS(c, 3));
+        next.setBackground(pagerArrowBgS(c, fg));
+        pager.addView(prev, new LinearLayout.LayoutParams(dpS(c, 40), dpS(c, 32)));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.leftMargin = dpS(c, 10);
+        ilp.rightMargin = dpS(c, 10);
+        pager.addView(ind, ilp);
+        pager.addView(next, new LinearLayout.LayoutParams(dpS(c, 40), dpS(c, 32)));
+
+        final Runnable refresh = new Runnable() {
+            @Override
+            public void run() {
+                int g = pgGesture[page[0]];
+                boolean second = pgSecond[page[0]];
+                stage.removeAllViews();
+                stage.addView(new HelpDemoView(c,
+                        second ? scene2[g] : scene1[g],
+                        second ? notes2[g] : notes1[g]),
+                        new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, stageH));
+                cap.setText(caps[page[0]]);
+                ind.setText((page[0] + 1) + " / " + total);
+                prev.setAlpha(page[0] == 0 ? 0.35f : 1f);
+                next.setAlpha(page[0] == total - 1 ? 0.35f : 1f);
+            }
+        };
+        prev.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (page[0] > 0) {
+                    page[0]--;
+                    refresh.run();
+                }
+            }
+        });
+        next.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (page[0] < total - 1) {
+                    page[0]++;
+                    refresh.run();
+                }
+            }
+        });
+        refresh.run();
+        // v117: 内容套 ScrollView —— 舞台+说明+翻页行 小屏不再被裁
+        // (反馈 "窗口文本没显示全"), 全部文本滚动可达
+        // v119: 翻页行移出滚动区固定底部 (反馈 "说明文档打开窗口还是
+        // 有遮挡" —— 真机截图红框: 翻页钮/页码被窗口底缘裁半; 旧式
+        // 翻页行在 ScrollView 内容末尾, 初始视口底缘正好切到它中部)
+        // —— 现改为 舞台+说明 在滚动区 (weight=1 收缩), 翻页行固定在
+        // 关闭按钮上方恒完整可见, 不随内容高度被裁
+        ScrollView sc = new ScrollView(c);
+        sc.addView(root, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout wrap = new LinearLayout(c);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.addView(sc, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        pager.setPadding(dpS(c, 6), dpS(c, 4), dpS(c, 6), dpS(c, 6));
+        pager.setGravity(Gravity.CENTER_HORIZONTAL);
+        wrap.addView(pager, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(c,
+                android.R.style.Theme_DeviceDefault_Dialog_NoActionBar)
+                .setTitle(gesture < 0 ? LangKit.t("操作说明")
+                        : LangKit.f("操作说明 · {0}", titles[gesture]))
+                .setView(wrap)
+                .setPositiveButton(LangKit.t("关闭"), null)
+                .create();
+        dlg.show();
+        Palette.applyDialogSurface(dlg);
+        // v128: 首启自动演示链 —— 关闭 (点关闭钮/返回键) 后再续后续动作
+        if (onDismiss != null) {
+            dlg.setOnDismissListener(
+                    new android.content.DialogInterface.OnDismissListener() {
+                @Override
+                public void onDismiss(android.content.DialogInterface d) {
+                    onDismiss.run();
+                }
+            });
+        }
+    }
+
+    /** v128: 静态 dp (无实例上下文取密度) */
+    private static int dpS(Context c, float v) {
+        return Math.round(v * c.getResources().getDisplayMetrics().density);
+    }
+
+    /** v128: 翻页圆钮底 静态版 (色值随参; 与实例 pagerArrowBg 同式) */
+    private static android.graphics.drawable.GradientDrawable pagerArrowBgS(
+            Context c, int fg) {
+        android.graphics.drawable.GradientDrawable g =
+                new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        g.setColor((fg & 0x00FFFFFF) | 0x14000000);
+        g.setStroke(dpS(c, 1), fg);
+        return g;
+    }
+
+    /** v117: 演示页说明行 = 该页全部标注文本连接 (多标注不再只显首条;
+     *  漢文/日文 分号全形, 英文 半形) */
+    private static String joinNoteText(DemoNote[] notes) {
+        if (notes == null || notes.length == 0) {
+            return "";
+        }
+        String sep = LangKit.lang() == 2 ? "; " : "；";
+        StringBuilder sb = new StringBuilder(notes[0].text);
+        for (int i = 1; i < notes.length; i++) {
+            sb.append(sep).append(notes[i].text);
+        }
+        return sb.toString();
+    }
+
+    /** v117: 说明演示 翻页圆钮底 (墨色 8% 底纹 + 1dp 墨色描边圆) ——
+     *  箭头字符本身用 强调蓝加粗, 圆钮只供形廓 */
+    private android.graphics.drawable.GradientDrawable pagerArrowBg() {
+        android.graphics.drawable.GradientDrawable g =
+                new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        g.setColor((fg & 0x00FFFFFF) | 0x14000000);
+        g.setStroke(dp(1), fg);
+        return g;
+    }
+
+    /** v115: 图文演示标注 (箭头目标 + 圆角框位置, 均为舞台宽高比例) */
+    private static final class DemoNote {
+        final String text;
+        final float tx;
+        final float ty;
+        final float bx;
+        final float by;
+
+        DemoNote(String text, float tx, float ty, float bx, float by) {
+            this.text = text;
+            this.tx = tx;
+            this.ty = ty;
+            this.bx = bx;
+            this.by = by;
+        }
+    }
+
+    /**
+     * v115: 说明属图文演示舞台 —— 示意面板 (页色渐变 + 分页栏 + 图标阵)
+     * + 场景元素 (编辑态抬起图标/小窗/划动果冻摆动) + 箭头标注框。
+     * 全部 Canvas 自绘, 不依赖截图素材。
+     * v128: 按反馈 "说明属可视化视图分页栏应该在应用列表上层" —— 分页
+     * 胶囊移到 面板顶部 (图标阵上方), 与真实面板 contentRow 恒
+     * [分页栏, 应用列表] 的同序对齐; 图标阵整体下移 10dp 让位,
+     * 编辑态笔标识对齐胶囊中心。
+     * v132: 划动场景 左右箭头 从 胶囊下方 (v128 贴下 +16dp) 移到
+     * 分页栏上 (ay=barY, 反馈 "说明属划动可视化图示箭头应该移至
+     * 上层分页栏") —— 双向箭头压在胶囊排上。
+     */
+    private static final class HelpDemoView extends View {
+        private final int scene;
+        private final DemoNote[] notes;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int[] pageColors = new int[3];
+        private final float dens;
+
+        HelpDemoView(Context c, int scene, DemoNote[] notes) {
+            super(c);
+            this.scene = scene;
+            this.notes = notes;
+            dens = c.getResources().getDisplayMetrics().density;
+            int pc = Math.max(1, Prefs.pageCount());
+            for (int i = 0; i < 3; i++) {
+                pageColors[i] = Prefs.pageColor(c, Math.min(i, pc - 1));
+            }
+        }
+
+        private int dpx(float v) {
+            return Math.round(v * dens);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w < 30 || h < 30) {
+                return;
+            }
+            // 背景壁纸示意
+            p.setShader(new android.graphics.LinearGradient(0, 0, 0, h,
+                    0xFF2B3140, 0xFF171B26,
+                    android.graphics.Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            // 主面板 (页色渐变)
+            float px0 = w * 0.05f;
+            float py0 = h * 0.08f;
+            float px1 = w * (scene == 2 ? 0.52f : 0.64f);
+            float py1 = h * 0.92f;
+            RectF panel = new RectF(px0, py0, px1, py1);
+            p.setShader(new android.graphics.LinearGradient(px0, py0, px1, py1,
+                    pageColors[0], pageColors[1],
+                    android.graphics.Shader.TileMode.CLAMP));
+            c.drawRoundRect(panel, dpx(12), dpx(12), p);
+            p.setShader(null);
+            // 图标阵 (2 行 x 2/3 列)
+            int cols = scene == 2 ? 2 : 3;
+            int rows = 2;
+            float cellW = (px1 - px0) / (cols + 0.6f);
+            float cellH = (py1 - py0 - dpx(26)) / 2.6f;
+            float r = Math.min(cellW, cellH) * 0.30f;
+            float[][] centers = new float[cols * rows][];
+            int k = 0;
+            for (int ry = 0; ry < rows; ry++) {
+                for (int cx = 0; cx < cols; cx++) {
+                    float ix = px0 + cellW * (cx + 0.8f);
+                    // v128: 图标阵整体下移 10dp —— 顶部胶囊区让位
+                    float iy = py0 + cellH * (ry + 0.7f) + dpx(10);
+                    centers[k] = new float[]{ix, iy};
+                    k++;
+                    p.setColor(0x33FFFFFF);
+                    c.drawCircle(ix, iy, r, p);
+                }
+            }
+            // 编辑态: 抬起一个图标 + 原位虚线 + 拖动箭头 + 笔标识
+            if (scene == 1 && centers.length > 1) {
+                float ox = centers[1][0];
+                float oy = centers[1][1];
+                float lx = ox + dpx(8);
+                float ly = oy - dpx(14);
+                p.setColor(0x99FFFFFF);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dpx(1));
+                p.setPathEffect(new android.graphics.DashPathEffect(
+                        new float[]{dpx(3), dpx(3)}, 0));
+                c.drawCircle(ox, oy, r, p);
+                p.setPathEffect(null);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0x66000000);
+                c.drawCircle(lx + dpx(2), ly + dpx(4), r, p);
+                p.setColor(0xFFFFFFFF);
+                c.drawCircle(lx, ly, r, p);
+                drawArrow(c, lx + r, ly, lx + r + dpx(20), ly + dpx(12),
+                        0xCCFFFFFF);
+                Widgets.drawPen(c, px1 - dpx(11), py0 + dpx(8), dpx(12),
+                        0xFFFFFFFF);
+            }
+            // v128: 分页栏胶囊 (面板顶部 · 应用列表上层 —— 与真实面板
+            // contentRow [分页栏, 应用列表] 同序; 原画在面板底部)
+            float barY = py0 + dpx(14);
+            float capW = (px1 - px0 - dpx(16)) / 3.4f;
+            for (int i = 0; i < 3; i++) {
+                float cx0 = px0 + dpx(8) + i * (capW + dpx(5));
+                p.setColor(pageColors[i]);
+                c.drawRoundRect(new RectF(cx0, barY - dpx(5), cx0 + capW,
+                        barY + dpx(5)), dpx(5), dpx(5), p);
+            }
+            // 小窗场景: 面板右侧一扇小窗
+            if (scene == 2) {
+                RectF win = new RectF(w * 0.56f, h * 0.10f, w * 0.97f,
+                        h * 0.60f);
+                p.setColor(0xF5FFFFFF);
+                c.drawRoundRect(win, dpx(8), dpx(8), p);
+                p.setColor(0xFF3D4450);
+                c.drawRoundRect(new RectF(win.left, win.top, win.right,
+                        win.top + dpx(13)), dpx(8), dpx(8), p);
+                p.setColor(0xFF3D4450);
+                c.drawRect(win.left, win.top + dpx(8), win.right,
+                        win.top + dpx(13), p);
+                p.setColor(0x223D4450);
+                for (int i = 0; i < 3; i++) {
+                    c.drawRoundRect(new RectF(win.left + dpx(6),
+                            win.top + dpx(20) + i * dpx(11), win.right - dpx(8),
+                            win.top + dpx(25) + i * dpx(11)), dpx(2), dpx(2), p);
+                }
+            }
+            // 划动场景: 分页栏果冻摆动 + 上下划箭头
+            // v121: 划动场景首页改 左右箭头 (反馈 "说明属划动首页应该是
+            // 左右箭头") —— 撤 果冻摆动倾斜与 上下划箭头, 胶囊正排 +
+            // 沿栏左右双向箭头 (指向 打开设定面板/添加快捷方式面板 两向)
+            if (scene == 3) {
+                for (int i = 0; i < 3; i++) {
+                    float cx0 = px0 + dpx(8) + i * (capW + dpx(5));
+                    RectF jr = new RectF(cx0, barY - dpx(6), cx0 + capW,
+                            barY + dpx(6));
+                    p.setColor(pageColors[i]);
+                    c.drawRoundRect(jr, dpx(6), dpx(6), p);
+                }
+                // 左右箭头: 左箭头 = 向左划 (横排向左 = 划开设定面板),
+                // 右箭头 = 向右划 (横排向右 = 划开添加快捷方式面板)
+                // v128: 胶囊已在顶部, 箭头贴其下方 (不再 +22dp 压首行图标)
+                // v132: 箭头移到 分页栏上 (反馈 "说明属划动可视化图示
+                // 箭头应该移至上层分页栏") —— ay = barY 与 胶囊同轴心,
+                // 双向箭头压在胶囊排上, 读作 "沿这条栏划动"; 不再悬在
+                // 栏下方 (v128 的 +16dp 贴下方口径撤除)
+                float ay = barY;
+                drawArrow(c, px0 + (px1 - px0) * 0.52f, ay,
+                        px0 + (px1 - px0) * 0.24f, ay, 0xCCFFFFFF);
+                drawArrow(c, px0 + (px1 - px0) * 0.48f, ay,
+                        px0 + (px1 - px0) * 0.76f, ay, 0xCCFFFFFF);
+            }
+            // v134: 列表滚动场景 (划动手势第 2 页) —— 应用列表中央
+            // 双∧∨ (反馈 "可视化划动中的滚动是双'∧∨'"): 上∧下∨ 各两道
+            // 平行折线 (双线箭头, 按反馈手绘图示), 指向 上下划动滚动
+            if (scene == 4) {
+                float gx = (px0 + px1) / 2f;
+                float gy = (py0 + py1) / 2f + dpx(8);
+                float gw = Math.min(px1 - px0, py1 - py0) * 0.11f;
+                p.setColor(0xE6FFFFFF);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dpx(2));
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+                for (int k2 = 0; k2 < 2; k2++) {
+                    float off = k2 * dpx(3.4f);
+                    // 上 ∧ (双线): 顶点在上, 两脚在下
+                    c.drawLine(gx - gw, gy - dpx(3) - off,
+                            gx, gy - dpx(10) - off, p);
+                    c.drawLine(gx, gy - dpx(10) - off,
+                            gx + gw, gy - dpx(3) - off, p);
+                    // 下 ∨ (双线): 顶点在下, 两脚在上
+                    c.drawLine(gx - gw, gy + dpx(3) + off,
+                            gx, gy + dpx(10) + off, p);
+                    c.drawLine(gx, gy + dpx(10) + off,
+                            gx + gw, gy + dpx(3) + off, p);
+                }
+                p.setStyle(Paint.Style.FILL);
+            }
+            // 箭头标注
+            if (notes != null) {
+                for (DemoNote n : notes) {
+                    drawNote(c, n, w, h);
+                }
+            }
+        }
+
+        /** 圆角标注框 + 指向目标的箭头 (文字自动换行, 框钳制在舞台内) */
+        private void drawNote(Canvas c, DemoNote n, float w, float h) {
+            float pad = dpx(6);
+            float maxTextW = w - w * n.bx - pad * 2 - dpx(4);
+            if (maxTextW < dpx(40)) {
+                maxTextW = dpx(40);
+            }
+            p.setTextSize(dpx(10));
+            java.util.ArrayList<String> lines = new java.util.ArrayList<String>();
+            StringBuilder cur = new StringBuilder();
+            for (int i = 0; i < n.text.length(); i++) {
+                char ch = n.text.charAt(i);
+                cur.append(ch);
+                if (p.measureText(cur.toString()) > maxTextW
+                        && cur.length() > 1) {
+                    cur.deleteCharAt(cur.length() - 1);
+                    lines.add(cur.toString());
+                    cur = new StringBuilder();
+                    cur.append(ch);
+                }
+            }
+            if (cur.length() > 0) {
+                lines.add(cur.toString());
+            }
+            float lineH = dpx(13);
+            float boxW = 0;
+            for (String s : lines) {
+                boxW = Math.max(boxW, p.measureText(s));
+            }
+            boxW += pad * 2;
+            float boxH = lines.size() * lineH + pad * 2 - dpx(3);
+            float bx = Math.min(w * n.bx, w - boxW - dpx(2));
+            float by = Math.min(h * n.by, h - boxH - dpx(2));
+            RectF box = new RectF(bx, by, bx + boxW, by + boxH);
+            p.setColor(0xEE1E2430);
+            c.drawRoundRect(box, dpx(8), dpx(8), p);
+            p.setColor(0xFF5698C3);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dpx(1));
+            c.drawRoundRect(box, dpx(8), dpx(8), p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFFFFFFFF);
+            float ty0 = by + pad + dpx(9);
+            for (String s : lines) {
+                c.drawText(s, bx + pad, ty0, p);
+                ty0 += lineH;
+            }
+            float tx = w * n.tx;
+            float tyy = h * n.ty;
+            float sx;
+            float sy;
+            if (tx < box.left) {
+                sx = box.left;
+                sy = box.centerY();
+            } else if (tx > box.right) {
+                sx = box.right;
+                sy = box.centerY();
+            } else if (tyy < box.top) {
+                sx = box.centerX();
+                sy = box.top;
+            } else {
+                sx = box.centerX();
+                sy = box.bottom;
+            }
+            drawArrow(c, sx, sy, tx, tyy, 0xCC5698C3);
+        }
+
+        /** 箭头 (线 + 三角头) */
+        private void drawArrow(Canvas c, float x0, float y0, float x1,
+                               float y1, int color) {
+            p.setColor(color);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dpx(1.6f));
+            c.drawLine(x0, y0, x1, y1, p);
+            p.setStyle(Paint.Style.FILL);
+            double ang = Math.atan2(y1 - y0, x1 - x0);
+            float ah = dpx(5.5f);
+            double a1 = ang + Math.toRadians(150);
+            double a2 = ang - Math.toRadians(150);
+            android.graphics.Path path = new android.graphics.Path();
+            path.moveTo(x1, y1);
+            path.lineTo((float) (x1 + ah * Math.cos(a1)),
+                    (float) (y1 + ah * Math.sin(a1)));
+            path.lineTo((float) (x1 + ah * Math.cos(a2)),
+                    (float) (y1 + ah * Math.sin(a2)));
+            path.close();
+            c.drawPath(path, p);
+        }
+    }
+
+    /**
+     * v134: 说明属 手势栏名图标 (反馈 "说明属点击栏、长按栏、划动栏名称
+     * 改为以图标形式显示（根据图示，点击为准星，长按在准星外围增加一圈，
+     * 划动是左右箭头）"):
+     * - kind 0 点击 = 准星: 主环 + 中心点 + 环缘向外的 四向刻线;
+     * - kind 1 长按 = 准星 + 外圈 (双环准星, 外圈示 按压持续);
+     * - kind 2 划动 = 左右双向箭头 (与 划动可视化首页 沿栏双向箭头同语)。
+     * 全 Canvas 自绘, 墨色随栏名原色 (浅面板深墨 / 深面板浅墨)。
+     */
+    private static final class GestureGlyph extends View {
+        private final int kind;
+        private final int ink;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        GestureGlyph(Context c, int kind, int ink) {
+            super(c);
+            this.kind = kind;
+            this.ink = ink;
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w < 8 || h < 8) {
+                return;
+            }
+            float cx = w / 2f;
+            float cy = h / 2f;
+            float u = Math.min(w, h);
+            p.setColor(ink);
+            if (kind == 2) {
+                // 左右双向箭头: 横线 + 两端 V 头
+                float half = w * 0.30f;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(1.6f, u * 0.075f));
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+                c.drawLine(cx - half, cy, cx + half, cy, p);
+                float ah = u * 0.16f;
+                float aw = u * 0.10f;
+                // 左头 (指向左)
+                c.drawLine(cx - half, cy, cx - half + ah, cy - aw, p);
+                c.drawLine(cx - half, cy, cx - half + ah, cy + aw, p);
+                // 右头 (指向右)
+                c.drawLine(cx + half, cy, cx + half - ah, cy - aw, p);
+                c.drawLine(cx + half, cy, cx + half - ah, cy + aw, p);
+                p.setStyle(Paint.Style.FILL);
+                return;
+            }
+            // 准星 (点击) / 双环准星 (长按)
+            float r = u * 0.24f;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1.4f, u * 0.06f));
+            p.setStrokeCap(Paint.Cap.ROUND);
+            // 长按: 准星外围加一圈
+            if (kind == 1) {
+                c.drawCircle(cx, cy, r * 1.62f, p);
+            }
+            // 主环
+            c.drawCircle(cx, cy, r, p);
+            // 四向刻线: 自环缘向外延伸
+            float ext = u * 0.17f;
+            c.drawLine(cx, cy - r, cx, cy - r - ext, p);
+            c.drawLine(cx, cy + r, cx, cy + r + ext, p);
+            c.drawLine(cx - r, cy, cx - r - ext, cy, p);
+            c.drawLine(cx + r, cy, cx + r + ext, cy, p);
+            // 中心点
+            p.setStyle(Paint.Style.FILL);
+            c.drawCircle(cx, cy, Math.max(1.4f, u * 0.075f), p);
+        }
+    }
+
+    /**
      * 字体属 (v20 累加制): 系统/黑体/宋体/等宽 + 已导入自设字体逐款成项
      * (以字体名显示), 末位恒 "自设…" = 再导入下一款 (不再替换首次导入)。
+     * v110: 恢复等宽归位索引 3 (内置字族 monospace 映射, 零包体; v108 曾
+     * 被内置楷体占用, v109 按 1MB 规则取消楷体后索引空置), 预设回四档;
+     * 自设字体仍从索引 4 起, 显示列下标与 Prefs 索引直映射 (存档兼容)。
      */
     private void buildFontSection() {
         LinearLayout fontBody = new LinearLayout(ctx);
@@ -3114,8 +3905,9 @@ public final class SettingsSheet extends FrameLayout {
         String[] imported = FontKit.importedNames();
         int sel = Prefs.font();
         String curName;
-        if (sel < 4) {
-            curName = new String[]{LangKit.t("系统"), LangKit.t("黑体"), LangKit.t("宋体"), LangKit.t("等宽")}[Math.max(0,
+        if (sel <= 3) {
+            curName = new String[]{LangKit.t("系统"), LangKit.t("黑体"),
+                    LangKit.t("宋体"), LangKit.t("等宽")}[Math.max(0,
                     Math.min(3, sel))];
         } else {
             String nm = sel - 4 < imported.length ? imported[sel - 4] : null;
@@ -3125,35 +3917,59 @@ public final class SettingsSheet extends FrameLayout {
                 sub, false);
         cur.setPadding(dp(6), dp(2), dp(6), dp(6));
         fontBody.addView(cur);
-        // v45: 预设只留 系统/黑体/宋体/等宽, 自设字体从索引 4 起
-        String[] names = new String[5 + imported.length];
-        names[0] = LangKit.t("系统");
-        names[1] = LangKit.t("黑体");
-        names[2] = LangKit.t("宋体");
-        names[3] = LangKit.t("等宽");
+        // v110: 预设回四档 系统/黑体/宋体/等宽 (等宽归位索引 3, monospace
+        // 映射零包体), 自设字体仍从索引 4 起 —— 显示列与 Prefs 索引直映射
+        java.util.List<String> names = new java.util.ArrayList<String>();
+        names.add(LangKit.t("系统"));
+        names.add(LangKit.t("黑体"));
+        names.add(LangKit.t("宋体"));
+        names.add(LangKit.t("等宽"));
         for (int i = 0; i < imported.length; i++) {
-            names[4 + i] = imported[i];
+            names.add(imported[i]);
         }
-        names[names.length - 1] = LangKit.t("自设");
-        int selIdx = sel <= 3 ? sel : Math.min(names.length - 2, sel);
-        Widgets.SegRow fs = new Widgets.SegRow(ctx, names,
-                Math.max(0, Math.min(names.length - 1, selIdx)), fg, sub, accent);
+        names.add(LangKit.t("自设"));
+        final int lastIdx = names.size() - 1;
+        int selIdx;
+        if (sel <= 3) {
+            selIdx = sel;
+        } else {
+            int k = sel - 4;
+            selIdx = k < imported.length ? 4 + k : lastIdx;
+        }
+        Widgets.SegRow fs = new Widgets.SegRow(ctx,
+                names.toArray(new String[names.size()]),
+                Math.max(0, Math.min(lastIdx, selIdx)), fg, sub, accent);
+        // v134: 各字体名称按各自字体渲染 (反馈 "字数属各字体名称应该按照
+        // 各字体渲染，而不再是当前字体（除了"自设"名称）") —— 系统/黑体/
+        // 宋体/等宽/各导入字体名 各按 FontKit.typeface(对应档) 出字;
+        // 末位 "自设…" 保持当前字体 (faces 置 null 不覆盖)
+        android.graphics.Typeface[] faces =
+                new android.graphics.Typeface[names.size()];
+        faces[0] = FontKit.typeface(0);
+        faces[1] = FontKit.typeface(1);
+        faces[2] = FontKit.typeface(2);
+        faces[3] = FontKit.typeface(3);
+        for (int i = 0; i < imported.length; i++) {
+            faces[4 + i] = FontKit.typeface(4 + i);
+        }
+        fs.setItemFaces(faces);
         fs.setOnPick(new Widgets.SegRow.OnPick() {
             @Override
             public void onPick(int idx) {
-                if (idx == names.length - 1) {
+                if (idx == lastIdx) {
                     // 再点自设 = 导入下一款 (累加, 不替换)
                     host.requestPickFont();
                     return;
                 }
-                Prefs.font(idx);
+                // 显示列下标 -> Prefs 字体索引 (0..3 直映射, 其后 4+i)
+                Prefs.font(idx <= 3 ? idx : 4 + (idx - 4));
                 FontKit.applyTree(SettingsSheet.this);
                 AppRepo.invalidate();
                 host.onPanelModelChanged();
                 rebuild();
             }
         });
-        // 侧栏模式面板较窄: 字体选项横向可滚, 等宽/自设不再被挤出
+        // 侧栏模式面板较窄: 字体选项横向可滚, 自设不再被挤出
         HorizontalScrollView fhs = new HorizontalScrollView(ctx);
         fhs.setHorizontalScrollBarEnabled(false);
         fhs.addView(fs, new HorizontalScrollView.LayoutParams(

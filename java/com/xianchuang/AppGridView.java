@@ -237,6 +237,17 @@ public final class AppGridView extends LinearLayout {
         }
     }
 
+
+    /** v98: 横屏名称水平显示 (反馈 "旋转时面板应该固定, 只有名称、
+     *  图标切换为水平显示") —— 横屏时 居左/居右 的竖排名牌改单行
+     *  水平名牌, 竖屏保持竖排; 只存标志, 重建由 dock 后续刷新驱动 */
+    private boolean horizLabel = false;
+
+    /** v98: 横屏水平名牌开关 (PanelRoot.dock 按朝向下发) */
+    public void setHorizLabel(boolean h) {
+        horizLabel = h;
+    }
+
     /** 侧栏格宽 (px; v29 名称居左/右时图标按格宽自适应) */
     private int sideCellW;
 
@@ -672,31 +683,39 @@ public final class AppGridView extends LinearLayout {
             // v70 名称整串垂直居中 (v68 首字顶对齐按反馈回退, 两字名
             // 如 地图/漫途 应回到 v66 居中版落点);
             // 渲染逻辑在 Kotlin 实现 (VerticalLabel.kt, 迁移第一批叶子类)
+            // v98: 横屏改单行水平名牌 (竖屏仍竖排)
             View plate = namePlate(it, nameSp, ivSz);
-            cell.addView(plate, new LinearLayout.LayoutParams(
-                    dp(24), ivSz));
+            cell.addView(plate, horizLabel
+                    ? new LinearLayout.LayoutParams(
+                            LayoutParams.WRAP_CONTENT, ivSz)
+                    : new LinearLayout.LayoutParams(dp(24), ivSz));
             cell.addView(iconCol, new LinearLayout.LayoutParams(
                     ivSz, ivSz));
         } else if (labelPos == 2 && sideMode && !noLabel && !narrowSide) {
-            // 侧栏展开列表 · 名称居右 (v23): 图标 + 窄竖排名牌 (v68 回退)
+            // 侧栏展开列表 · 名称居右 (v23): 图标 + 名牌 (v98 横屏水平)
             cell.addView(iconCol, new LinearLayout.LayoutParams(
                     ivSz, ivSz));
             View plate = namePlate(it, nameSp, ivSz);
-            cell.addView(plate, new LinearLayout.LayoutParams(
-                    dp(24), ivSz));
+            cell.addView(plate, horizLabel
+                    ? new LinearLayout.LayoutParams(
+                            LayoutParams.WRAP_CONTENT, ivSz)
+                    : new LinearLayout.LayoutParams(dp(24), ivSz));
         } else if (labelPos == 1 && !noLabel && !(sideMode && narrowSide)) {
-            // 名称居左 (底部): 窄竖排名牌在左 + 图标在右
+            // 名称居左 (底部): 窄名牌在左 + 图标在右
             // v61: 侧栏极窄格 (narrowSide) 不走此分支 —— 名牌已隐, 只显图标
+            // v98: 横屏名牌水平单行 (宽自适应, 不再固定 24dp 竖排)
             View plate = namePlate(it, nameSp, iconPx);
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                    dp(24), iconPx);
+            LinearLayout.LayoutParams plp = horizLabel
+                    ? new LinearLayout.LayoutParams(
+                            LayoutParams.WRAP_CONTENT, iconPx)
+                    : new LinearLayout.LayoutParams(dp(24), iconPx);
             // v95: 底部模式名称与图标间距调小 (6dp -> 2dp)
             plp.rightMargin = dp(2);
             cell.addView(plate, plp);
             cell.addView(iconCol, new LinearLayout.LayoutParams(
                     LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         } else if (labelPos == 2 && !noLabel && !(sideMode && narrowSide)) {
-            // 名称居右 (底部): 图标在左 + 窄竖排名牌在右
+            // 名称居右 (底部): 图标在左 + 名牌在右 (v98 横屏水平)
             cell.addView(iconCol, new LinearLayout.LayoutParams(
                     LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
             LinearLayout.LayoutParams iclp =
@@ -704,8 +723,10 @@ public final class AppGridView extends LinearLayout {
             // v95: 底部模式名称与图标间距调小 (6dp -> 2dp)
             iclp.rightMargin = dp(2);
             View plate = namePlate(it, nameSp, iconPx);
-            cell.addView(plate, new LinearLayout.LayoutParams(
-                    dp(24), iconPx));
+            cell.addView(plate, horizLabel
+                    ? new LinearLayout.LayoutParams(
+                            LayoutParams.WRAP_CONTENT, iconPx)
+                    : new LinearLayout.LayoutParams(dp(24), iconPx));
         } else {
             // 空名或无名牌方位: 仅图标居中
             cell.addView(iconCol, new LinearLayout.LayoutParams(
@@ -769,12 +790,73 @@ public final class AppGridView extends LinearLayout {
         launch(it, true);
     }
 
+    /** 该项的 小窗启动意图 (与 launch 各分支同源)。
+     *  v113: 快捷方式项不再整体豁免 —— 解析 清单快捷方式意图
+     *  (ShortRef.launch, Hermit 轻应用等), 无则回落 宿主应用 启动意图。
+     *  v114: 取消分屏后不再供 分屏链 使用, 仍供 快捷方式项 小窗链。 */
+    private Intent freeformIntentOf(AppRepo.Item it) {
+        if (it == null) {
+            return null;
+        }
+        try {
+            if (it.kind == AppRepo.KIND_WEB) {
+                Intent i = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse(AppRepo.webLaunchUrlOf(it)));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return i;
+            }
+            if (it.kind == AppRepo.KIND_SHORTCUT) {
+                Intent i = null;
+                AppRepo.ShortRef r = AppRepo.findRef(it.pkg, it.shortId);
+                if (r != null && r.launch != null) {
+                    i = new Intent(r.launch);
+                }
+                if (i == null) {
+                    i = getContext().getPackageManager()
+                            .getLaunchIntentForPackage(it.pkg);
+                }
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                }
+                return i;
+            }
+            if (it.kind == AppRepo.KIND_INTENT) {
+                if (it.launch == null) {
+                    return null;
+                }
+                Intent i = new Intent(it.launch);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return i;
+            }
+            // 应用项: 现取启动意图 (与 Freeform.open(pkg) 同源)
+            Intent i = it.launch != null ? new Intent(it.launch)
+                    : getContext().getPackageManager()
+                            .getLaunchIntentForPackage(it.pkg);
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            return i;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** 启动: 小窗 = freeform; v20: 长按小窗不再退出面板 (任意方位模式);
      *  v59: 小窗优先 —— 启动后面板不再抢回前台 (v36 拉回断言已撤销),
-     *  屏幕级左/右划手势的作用域恒落在小窗 */
+     *  屏幕级左/右划手势的作用域恒落在小窗。
+     *  v114: 取消分屏模式 (v112/v113 的 已有小窗再长按 = 两窗分屏 链
+     *  撤除) —— 长按恒开标准小窗 (62%宽 x 66%高, v101 口径)。
+     *  v129: 按反馈 "在面板打开其他小窗后只退出面板，不退出全屏应用" ——
+     *  小窗启动后面板收起 (与全屏打开同口径); 面板任务移除后 小窗任务
+     *  浮于原全屏应用之上, 后者保持不退 (v121 "除小窗外全部窗口退出"
+     *  的根因在 v117 补发链, v127 已撤, 本版不再以 面板驻留 换稳定)。
+     *  v130: 按反馈 "不要模仿search evo, search evo 在全屏应用打开小窗
+     *  同样会使全屏应用重新加载，并使全屏应用缩放" —— 小窗启动后面板
+     *  退到后台而不销毁 (hideBehind/moveTaskToBack): finishQuietly 在
+     *  小窗落定的同一事务里移除面板任务, 桌面式 ROM 会因任务移除触发
+     *  重排, 背后全屏应用被 重载/缩放; 退后台 = 与 ROM 小窗切换压面板
+     *  后台同路径, 全屏应用不动。 */
     private void launch(AppRepo.Item it, boolean freeform) {
-        // 小窗浮在面板旁, 面板保持开启 (v20: 底部/侧栏一致)
-        boolean keepPanel = freeform;
         try {
             PanelActivity act = (PanelActivity) getContext();
             if (freeform && act != null) {
@@ -794,19 +876,25 @@ public final class AppGridView extends LinearLayout {
                 } else {
                     getContext().startActivity(i);
                 }
-                if (!keepPanel) {
-                    act.finishQuietly();
-                }
+                closePanel(act, freeform);
                 return;
             }
             if (it.kind == AppRepo.KIND_SHORTCUT) {
+                // v113: 小窗请求时改走 意图链 (携带窗口选项) —— 快捷
+                // 方式项先解析 清单/宿主意图, 拿到即 Freeform.openIntent;
+                // 解析不到或失败 回落 startShortcut (全屏, 恒有响应)
+                if (freeform) {
+                    Intent si = freeformIntentOf(it);
+                    if (si != null && Freeform.openIntent(getContext(), si)) {
+                        closePanel(act, true);
+                        return;
+                    }
+                }
                 if (!AppRepo.startShortcut(getContext(), it.pkg, it.shortId)) {
                     Toast.makeText(getContext(), LangKit.t("无法打开该快捷方式"),
                             Toast.LENGTH_SHORT).show();
                 }
-                if (!keepPanel) {
-                    act.finishQuietly();
-                }
+                closePanel(act, false);
                 return;
             }
             if (it.kind == AppRepo.KIND_INTENT) {
@@ -819,25 +907,45 @@ public final class AppGridView extends LinearLayout {
                         getContext().startActivity(i);
                     }
                 }
-                if (!keepPanel) {
-                    act.finishQuietly();
-                }
+                closePanel(act, freeform);
                 return;
             }
             if (freeform) {
-                if (!Freeform.open(getContext(), it.pkg)) {
+                // v130: Freeform.open 内部降级 (ROM 不支持 freeform) 走
+                // 普通全屏启动 —— 此时按全屏口径 finish; 成功小窗则退后台
+                boolean ff = Freeform.open(getContext(), it.pkg);
+                if (!ff) {
                     it.launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     getContext().startActivity(it.launch);
                 }
+                closePanel(act, ff);
             } else {
                 it.launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 getContext().startActivity(it.launch);
-            }
-            if (!keepPanel) {
-                act.finishQuietly();
+                closePanel(act, false);
             }
         } catch (Throwable t) {
             Toast.makeText(getContext(), LangKit.t("打开失败"), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** v129: 启动后收面板; v130: 小窗 = 面板退到后台而不销毁
+     *  (hideBehind) —— finishQuietly 在小窗落定的同一事务里移除面板
+     *  任务, 桌面式 ROM 因任务移除触发重排, 背后全屏应用被 重载/缩放
+     *  (反馈 "search evo 在全屏应用打开小窗同样会使全屏应用重新加载，
+     *  并使全屏应用缩放"); 全屏打开仍 finish (面板让位, 标准口径) */
+    private void closePanel(PanelActivity act, boolean freeform) {
+        if (act == null) {
+            return;
+        }
+        try {
+            if (freeform) {
+                act.hideBehind();
+            } else {
+                act.finishQuietly();
+            }
+        } catch (Throwable t) {
+            // 不崩
         }
     }
 
@@ -882,8 +990,8 @@ public final class AppGridView extends LinearLayout {
     }
 
     /**
-     * 竖排名牌方块 (名称在左/右, v22 重做): 圆角方块 = 壁纸取色, 文字
-     * 直立自上而下逐字堆叠 (真正的纵向显示, 不再整行旋转 90°);
+     * 名牌方块 (名称在左/右, v22 重做): 圆角方块 = 壁纸取色;
+     * 竖屏: 文字直立自上而下逐字堆叠 (v68); v98: 横屏单行水平;
      * v25 恢复省略号: 超长中段截断后末尾补 "…"。
      */
     private View namePlate(AppRepo.Item it, int nameSp, int iconPx) {
@@ -894,6 +1002,24 @@ public final class AppGridView extends LinearLayout {
         plate.setBackground(g);
         float sizePx = nameSp * getContext().getResources()
                 .getDisplayMetrics().scaledDensity;
+        // v98: 横屏 (horizLabel) 单行水平名牌, 超长省略 (宽上限 72dp);
+        // 竖屏保持竖排 VerticalLabel (v68 语义)
+        if (horizLabel) {
+            TextView tv = new TextView(getContext());
+            tv.setText(it.label);
+            tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, nameSp);
+            tv.setTextColor(Palette.labelOnBase(wallColor | 0xFF000000));
+            tv.setTypeface(FontKit.current(getContext()));
+            tv.setGravity(Gravity.CENTER_VERTICAL);
+            tv.setSingleLine(true);
+            tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tv.setPadding(dp(6), 0, dp(6), 0);
+            tv.setMaxWidth(dp(72));
+            plate.addView(tv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            return plate;
+        }
         VerticalLabel vl = new VerticalLabel(getContext(), it.label, sizePx,
                 Palette.labelOnBase(wallColor | 0xFF000000));
         plate.addView(vl, new FrameLayout.LayoutParams(
@@ -927,6 +1053,8 @@ public final class AppGridView extends LinearLayout {
         // v41: 网址/书签项的 修改名称 / 网址描述 / 替换网址 收进 "网址详情";
         // "从列表移除" 整体移除 (删除 = 编辑态长按拖入设定面板)
         // v46: 弹窗「搜索」方框与「舷窗—搜索」入口按反馈移除
+        // v114: 按反馈 移除 "桌面快捷方式" 项 (v113 曾加 requestPinShortcut
+        // 送桌面; 反馈指向的实为 添加窗口缺桌面快捷方式, 本项撤除)
         final String fk = AppRepo.fgKeyOf(it);
         final boolean hasUrl = AppRepo.isWebItem(it);
         java.util.ArrayList<String> rows = new java.util.ArrayList<String>();
@@ -3537,30 +3665,35 @@ public final class AppGridView extends LinearLayout {
     private void pickTextFont(final AppRepo.Item it, final String fk,
                               final String text) {
         String[] imported = FontKit.importedNames();
-        // v45: 预设只留 系统/黑体/宋体/等宽, 自设字体从索引 4 起
-        String[] names = new String[5 + imported.length];
-        names[0] = LangKit.t("系统");
-        names[1] = LangKit.t("黑体");
-        names[2] = LangKit.t("宋体");
-        names[3] = LangKit.t("等宽");
+        // v110: 预设回四档 系统/黑体/宋体/等宽 (等宽归位索引 3, monospace
+        // 映射零包体; v108 楷体曾占用该索引, v109 取消后空置),
+        // 自设字体仍从索引 4 起
+        java.util.List<String> names = new java.util.ArrayList<String>();
+        names.add(LangKit.t("系统"));
+        names.add(LangKit.t("黑体"));
+        names.add(LangKit.t("宋体"));
+        names.add(LangKit.t("等宽"));
         for (int i = 0; i < imported.length; i++) {
-            names[4 + i] = imported[i];
+            names.add(imported[i]);
         }
-        names[names.length - 1] = LangKit.t("导入新字体");
+        names.add(LangKit.t("导入新字体"));
+        final String[] disp = names.toArray(new String[names.size()]);
         android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(
                 getContext(), android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
         b.setTitle(LangKit.t("文本前景 · 选择字体"));
         // v75: setAdapter 自管行 (字色/字体恒定, 免 ROM 主题)
-        b.setAdapter(Palette.dialogListAdapter(getContext(), names),
+        b.setAdapter(Palette.dialogListAdapter(getContext(), disp),
                 new DialogInterface.OnClickListener() {
             @Override
             public void onClick(DialogInterface d, int w) {
-                if (w == names.length - 1) {
+                if (w == disp.length - 1) {
                     ((PanelActivity) getContext()).requestPickFontFor(fk, text);
                     return;
                 }
+                // 显示列下标 -> Prefs 字体索引 (0..3 直映射, 其后 4+i)
+                int fi = w <= 3 ? w : 4 + (w - 4);
                 Prefs.foreground(fk, SvgKit.encode('t',
-                        String.valueOf(w) + "|" + (text == null ? "" : text)));
+                        String.valueOf(fi) + "|" + (text == null ? "" : text)));
                 changed();
             }
         });

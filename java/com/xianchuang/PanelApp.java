@@ -85,17 +85,21 @@ public class PanelApp extends Application {
      * v77: 清理「错误生成的底图」—— 旧版切纯色后点自设 (未选图) 会把
      * 自设档落在 7 并生成一张右区色底图; 现自设 = 选图后才换底图,
      * 启动时把 没有图片可用的自设档 复位回 四象·朱雀 (0), 并删除
-     * 已无任何作用域引用的 solid_bg.png 孤儿文件。
+     * 已无任何作用域引用的 solid_bg 孤儿文件。
+     * v98: 自设底图改唯一文件名 (solid_bg_<时间戳>.png) 后, 清理同步
+     * 扩展 —— 扫描 filesDir 全部 solid_bg*.png, 无任何作用域引用
+     * (全局档 + 9 页覆写档) 的一律回收; 旧版固定名 solid_bg.png
+     * 也纳入同一清理 (兼容升级)。
      */
     private void purgeOrphanSolidBg() {
         try {
-            boolean used = false;
+            java.util.HashSet<String> refs = new java.util.HashSet<String>();
             if (Prefs.solidTheme() == 7) {
                 String p = Prefs.solidImage();
                 if (p == null || p.length() == 0 || !new File(p).exists()) {
                     Prefs.solidTheme(0);
                 } else {
-                    used = true;
+                    refs.add(p);
                 }
             }
             for (int i = 0; i < Prefs.PAGE_MAX; i++) {
@@ -104,15 +108,23 @@ public class PanelApp extends Application {
                     if (p == null || p.length() == 0 || !new File(p).exists()) {
                         Prefs.pgSolidTheme(i, 0);
                     } else {
-                        used = true;
+                        refs.add(p);
                     }
                 }
             }
-            if (!used) {
-                File orphan = new File(getFilesDir(), "solid_bg.png");
-                if (orphan.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    orphan.delete();
+            File dir = getFilesDir();
+            File[] all = dir.listFiles();
+            if (all != null) {
+                for (File f : all) {
+                    String nm = f.getName();
+                    if (!nm.startsWith("solid_bg")) {
+                        continue;
+                    }
+                    boolean used = refs.contains(f.getAbsolutePath());
+                    if (!used) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
                 }
             }
         } catch (Throwable t) {
