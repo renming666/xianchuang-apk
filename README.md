@@ -11,9 +11,9 @@ Android 轻量悬浮面板应用 —— 「助手应用 / 快捷设置磁贴 / �
 舷窗是一个 Android 悬浮面板应用：从桌面图标、助手应用、快捷设置磁贴或文本选择菜单拉起一块自绘面板，在面板里完成应用分页排版、图标风格、轮盘引擎、网页快捷方式与主题定制。
 
 - 包名：`com.xianchuang`
-- 当前版本：**v95**（versionCode 95，versionName "v95"）
+- 当前版本：**v135**（versionCode 135，versionName "v135"）
 - 形态：Java + Kotlin 混编单包，零 androidx / 零 Gradle 插件 / 零第三方库（kotlin-stdlib 为唯一随包运行库）
-- 体积：APK 约 1.7 MB（含 kotlin-stdlib、9 枚音效 FLAC、24 枚节气底图 webp）
+- 体积：APK 约 1.7 MB（含 kotlin-stdlib、三分损益 9 枚 + 箜篌 9 枚音效 FLAC; v120 起不再携带节气底图 webp）
 - 最低系统：Android 11（API 30）／目标 API 37（Android 17）
 - 签名：v85 起新证书（SHA-256 `0b56b4af…`），v85 及以后同签可覆盖安装；v84 及更早为原证书（`b6b5f071…`，已停用），跨证书升级需「导出备份 → 卸载 → 安装 → 导入」
 
